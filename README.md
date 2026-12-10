@@ -92,6 +92,10 @@ npm run test:run
 
 CI runs the build and tests on Linux and Windows.
 
+## Rust sidecar
+
+`sidecar/` holds a separate, standalone Rust client (`dtm`) that talks to the Dev Tunnels service directly: device-code sign-in, tunnels, ports and access tokens, with no `devtunnel` executable. The Node library does not use it. See [sidecar/README.md](sidecar/README.md).
+
 ## License
 
 MIT
