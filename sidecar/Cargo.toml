@@ -15,15 +15,21 @@ path = "src/lib.rs"
 [[bin]]
 name = "dtm"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# The `dtm` command line. Library users: `default-features = false`.
+cli = ["dep:clap", "tokio/signal"]
 
 [dependencies]
 base64 = "0.23.1"
-clap = { version = "4.6.10", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "http2", "json", "query", "rustls", "system-proxy"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "signal", "sync"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
 tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "c16eb5a16b55521eedb3fdbdee81e51d604ad076", version = "0.1.0", default-features = false, features = ["connections", "vendored-openssl"] }
 url = "2.5.9"
 

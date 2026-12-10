@@ -4,6 +4,21 @@ A standalone Rust client for [Microsoft Dev Tunnels](https://learn.microsoft.com
 
 Sign-in, token storage and the management API are this crate's own code. Hosting and connecting reuse the relay (TLS WebSocket + SSH) from Microsoft's MIT-licensed [dev-tunnels Rust SDK](https://github.com/microsoft/dev-tunnels/tree/main/rs) (`tunnels` crate, pinned git commit), wrapped with token refresh, reconnect and progress events.
 
+## Install
+
+**CLI:** download the archive for your platform from the repo's [Releases](https://github.com/plusplusoneplusplus/devtunnel-manager/releases) (tags `sidecar-v*`), unpack it, and put `dtm` on `PATH`. `SHA256SUMS.txt` has the checksums. The macOS binaries are not signed, so run `xattr -d com.apple.quarantine dtm` once.
+
+**SDK (Rust library):** add it as a git dependency at a release tag, without the CLI's dependencies:
+
+```toml
+[dependencies]
+devtunnel-sidecar = { git = "https://github.com/plusplusoneplusplus/devtunnel-manager", tag = "sidecar-v0.1.0", default-features = false }
+```
+
+The library is `devtunnel_sidecar`: `auth::DeviceCodeFlow` for sign-in, `store::CredentialStore`, `api::ManagementClient` for tunnels, ports and tokens, and `relay::host` / `relay::connect`. It is not on crates.io, because crates.io refuses crates with git dependencies and Microsoft's `tunnels` crate is only on GitHub.
+
+**Releasing:** bump `version` in `Cargo.toml`, merge, then push the tag `sidecar-v<version>`. The `Sidecar release` workflow builds Linux (x64, arm64), macOS (arm64, x64) and Windows (x64) and publishes the release.
+
 ## Build
 
 ```sh
