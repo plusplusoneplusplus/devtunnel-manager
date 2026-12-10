@@ -2,7 +2,7 @@
 
 A standalone Rust client for [Microsoft Dev Tunnels](https://learn.microsoft.com/azure/developer/dev-tunnels/overview). It talks to the Dev Tunnels service directly instead of running the `devtunnel` CLI. It is separate from the Node library in this repo, which still drives the `devtunnel` executable.
 
-Status: sign-in and the management API work. Hosting and connecting through the relay come next, using the relay from Microsoft's MIT-licensed [dev-tunnels Rust SDK](https://github.com/microsoft/dev-tunnels/tree/main/rs).
+Sign-in, token storage and the management API are this crate's own code. Hosting and connecting reuse the relay (TLS WebSocket + SSH) from Microsoft's MIT-licensed [dev-tunnels Rust SDK](https://github.com/microsoft/dev-tunnels/tree/main/rs) (`tunnels` crate, pinned git commit), wrapped with token refresh, reconnect and progress events.
 
 ## Build
 
@@ -12,7 +12,7 @@ cargo build --release   # binary: target/release/dtm
 cargo test
 ```
 
-Rust 1.88 or newer. TLS uses rustls, so there is no OpenSSL dependency.
+Rust 1.88 or newer. The relay's SSH layer needs OpenSSL, which is built from source (`vendored-openssl`), so you need a C compiler and Perl, but not a system OpenSSL.
 
 ## Sign in
 
@@ -36,6 +36,10 @@ The credential is stored in `credentials.json`, which is owner-only on Unix. The
 | `dtm port list\|add\|delete <tunnel> [-p N] [--protocol http]` | Manage ports |
 | `dtm token <tunnel> [--scopes connect,host]` | Issue tunnel access tokens (JWTs) |
 | `dtm url <tunnel> -p N` | Public web URL for a port |
+| `dtm host <tunnel> [-p N ...] [--protocol http]` | Host the tunnel: forward relay connections to `127.0.0.1:N` until Ctrl+C |
+| `dtm connect <tunnel> [-p N ...]` | Connect as a client: forward the tunnel's ports to `127.0.0.1:N` until Ctrl+C |
+
+`host` and `connect` reconnect on their own, with backoff from 1 s up to 60 s. They fetch a fresh tunnel token on every reconnect and stop on errors that retrying won't fix (signed out, access revoked, tunnel deleted). With `--json` they print one event per line: `connecting`, `connected` (with ports and public URLs or local addresses), `disconnected` (with reason and `retryInMs`) and `stopped`. On exit, `host` removes its endpoint from the tunnel.
 
 `<tunnel>` is `id` or `id.cluster` (for example `my-box.usw2`). Without a cluster, `dtm` looks the tunnel up. Add `--json` to any command for machine-readable output. Errors are then printed on stderr as `{"error", "kind"}`. `--service-uri` or `DTM_SERVICE_URI` points at another service.
 
@@ -49,4 +53,5 @@ A `connect` token lets scripts reach a private tunnel's web URL without a browse
 - `src/contracts.rs`: the service's JSON contracts. Unknown fields are kept.
 - `src/jwt.rs`: unverified reading of token claims (`exp`, scopes) for refresh and logs.
 - `src/tunnel_ref.rs`: `id[.cluster]` parsing.
+- `src/relay.rs`: `host` and `connect` over the SDK relay, plus the reconnect supervisor (unit-tested with a paused clock).
 - `tests/`: HTTP-level tests against a local mock server. No network or account needed.

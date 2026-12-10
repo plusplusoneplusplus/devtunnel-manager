@@ -80,6 +80,11 @@ impl ManagementClient {
         Self { http, base, auth }
     }
 
+    /// The service URI this client was built with.
+    pub fn base(&self) -> &Url {
+        &self.base
+    }
+
     pub fn auth(&self) -> &Auth {
         &self.auth
     }
