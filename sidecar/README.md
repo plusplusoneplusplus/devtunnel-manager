@@ -45,6 +45,28 @@ The credential is stored in `credentials.json`, which is owner-only on Unix. The
 
 A `connect` token lets scripts reach a private tunnel's web URL without a browser sign-in. Send it as `X-Tunnel-Authorization: tunnel <token>`. Tokens last about 24 hours.
 
+## Testing
+
+`cargo test` needs no network or account. Besides the unit tests:
+
+- `tests/auth_flow.rs` and `tests/management_api.rs` run sign-in and the REST client against a mock HTTP server.
+- `tests/relay_mock.rs` runs `host` and `connect` end to end against a mock service and a mock relay (a local WebSocket server speaking SSH, like the real relay). It checks that the right tunnel token reaches the endpoint update and the relay, the relay subprotocols and host id header, reconnect with a freshly issued token after the relay drops, endpoint removal on exit, the client's host-key check, and bytes making the round trip from a local port through a `direct-tcpip` channel. It cannot cover the host's data path, because the real relay opens a custom SSH channel type that the mock's SSH server can't, so that part is in the manual test below.
+
+A loopback `--service-uri` (such as `http://localhost:8080`) also turns off the proxy for the relay, so `dtm` can run against a local mock.
+
+### Manual test against the real service
+
+You need a GitHub OAuth app with Device Flow enabled (see [Sign in](#sign-in)), and ideally a second machine for step 6.
+
+1. `cargo build --release`, then put `target/release` on `PATH`.
+2. `DTM_GITHUB_CLIENT_ID=<id> dtm login` and approve the code at github.com/login/device. `dtm status` shows the account and provider.
+3. `dtm create dtm-test-<something>`, then `dtm port add dtm-test-<something> -p 8000 --protocol http`. `dtm list` and `dtm show` should both show it.
+4. Start something on port 8000, for example `python3 -m http.server 8000`. Then run `dtm --json host dtm-test-<something> -p 8000` and leave it running. Expect `connecting` and then `connected` with the public URL.
+5. Open the public URL in a browser signed in to the same GitHub account; you should see the directory listing. Without a browser: `curl -H "X-Tunnel-Authorization: tunnel $(dtm token dtm-test-<something>)" -H "X-Tunnel-Skip-AntiPhishing-Page: true" <url>`.
+6. On another machine (port 8000 is taken on this one), sign in the same way, then run `dtm connect dtm-test-<something> -p 8000` and `curl http://127.0.0.1:8000/`.
+7. Reconnect: turn Wi-Fi off for about 30 seconds while `host` runs, then turn it back on. Expect `disconnected` with a retry delay, then `connected` again with no restart.
+8. Ctrl+C the host. It prints `stopped` and removes its endpoint, so a `dtm connect` now reports that no host is connected. Then `dtm delete dtm-test-<something>` and `dtm logout`.
+
 ## Layout
 
 - `src/auth.rs`: device-code flow and refresh (RFC 8628) for GitHub and Entra.
@@ -54,4 +76,4 @@ A `connect` token lets scripts reach a private tunnel's web URL without a browse
 - `src/jwt.rs`: unverified reading of token claims (`exp`, scopes) for refresh and logs.
 - `src/tunnel_ref.rs`: `id[.cluster]` parsing.
 - `src/relay.rs`: `host` and `connect` over the SDK relay, plus the reconnect supervisor (unit-tested with a paused clock).
-- `tests/`: HTTP-level tests against a local mock server. No network or account needed.
+- `tests/`: tests against a local mock service and mock relay. No network or account needed.

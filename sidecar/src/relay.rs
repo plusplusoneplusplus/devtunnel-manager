@@ -193,12 +193,49 @@ impl AuthorizationProvider for SharedToken {
     }
 }
 
-fn sdk_management(base: &url::Url, token: SharedToken) -> TunnelManagementClient {
+/// True for `localhost` and loopback IPs: a local or mock service.
+pub(crate) fn is_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// The SDK's management client, pointed at `base`.
+///
+/// The SDK puts the cluster in front of the service host name
+/// (`usw2.<host>`), which cannot work for `127.0.0.1`. For a loopback service
+/// it talks to `<cluster>.localhost` instead, pins that name to the service's
+/// address and skips any proxy, so a local mock service works end to end.
+fn sdk_management(
+    base: &url::Url,
+    token: SharedToken,
+    cluster: Option<&str>,
+) -> TunnelManagementClient {
     let mut builder = new_tunnel_management(USER_AGENT);
     builder.authorization_provider(token);
     if base.as_str() != crate::api::PROD_SERVICE_URI {
         let mut env = tunnels::contracts::env_production();
-        env.service_uri = base.to_string();
+        let mut service = base.clone();
+        if is_loopback(base) {
+            let port = base.port_or_known_default().unwrap_or(80);
+            let addr = base
+                .socket_addrs(|| None)
+                .ok()
+                .and_then(|a| a.iter().find(|a| a.is_ipv4()).or(a.first()).copied())
+                .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+            let _ = service.set_host(Some("localhost"));
+            let mut http = reqwest::Client::builder().no_proxy();
+            if let Some(cluster) = cluster {
+                http = http.resolve(&format!("{cluster}.localhost"), addr);
+            }
+            if let Ok(http) = http.build() {
+                builder.client(http);
+            }
+        }
+        env.service_uri = service.to_string();
         builder.environment(env);
     }
     builder.into()
@@ -247,11 +284,14 @@ pub async fn host(
     let token = SharedToken(Arc::new(RwLock::new(
         fresh_token(client, &tunnel, scopes::HOST).await?,
     )));
-    let mgmt = sdk_management(client.base(), token.clone());
-    let relay = Arc::new(tokio::sync::Mutex::new(RelayTunnelHost::new(
-        locator(&tunnel)?,
-        mgmt,
-    )));
+    let mgmt = sdk_management(client.base(), token.clone(), tunnel.cluster_id.as_deref());
+    let mut relay = RelayTunnelHost::new(locator(&tunnel)?, mgmt);
+    if is_loopback(client.base()) {
+        // A local service hands out a local relay; the SDK would otherwise
+        // send it to $HTTPS_PROXY, ignoring NO_PROXY.
+        relay.proxy = None;
+    }
+    let relay = Arc::new(tokio::sync::Mutex::new(relay));
 
     let ports = if options.ports.is_empty() {
         client
@@ -384,8 +424,18 @@ pub async fn connect(
                 let mgmt = sdk_management(
                     client.base(),
                     SharedToken(Arc::new(RwLock::new(token.clone()))),
+                    tunnel.cluster_id.as_deref(),
                 );
-                let handle = RelayTunnelClient::new(mgmt)
+                let mut relay = RelayTunnelClient::new(mgmt);
+                if endpoint
+                    .client_relay_uri
+                    .as_deref()
+                    .and_then(|u| url::Url::parse(u).ok())
+                    .is_some_and(|u| is_loopback(&u))
+                {
+                    relay.proxy = None;
+                }
+                let handle = relay
                     .connect(&sdk_endpoint, &token)
                     .await
                     .map_err(|e| AttemptError::Retry(e.to_string()))?;
@@ -423,6 +473,25 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::Mutex;
+
+    #[test]
+    fn loopback_detection() {
+        for u in [
+            "http://localhost:1",
+            "http://usw2.localhost:1",
+            "http://127.0.0.1:1",
+            "http://[::1]:1",
+        ] {
+            assert!(is_loopback(&u.parse().unwrap()), "{u}");
+        }
+        for u in [
+            crate::api::PROD_SERVICE_URI,
+            "http://10.0.0.1",
+            "https://example.com",
+        ] {
+            assert!(!is_loopback(&u.parse().unwrap()), "{u}");
+        }
+    }
 
     #[test]
     fn backoff_doubles_up_to_the_cap_and_resets() {

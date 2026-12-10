@@ -18,5 +18,5 @@ Standalone, Electron-free Microsoft Dev Tunnels host management for Node (`@plus
 
 - No built-in OAuth client IDs: never copy Microsoft's or VS Code's; callers pass their own (`--client-id`, `DTM_GITHUB_CLIENT_ID`, `DTM_ENTRA_CLIENT_ID`).
 - Never log or print tokens except where the user asked for them (`dtm token`); use `jwt::describe` for diagnostics.
-- Tests use `wiremock` and must not need network or an account.
+- Tests use `wiremock` and must not need network or an account. `tests/relay_mock.rs` is a mock relay (tokio-tungstenite + russh server pinned to the SDK's russh version); keep its pins in step with the `tunnels` commit.
 - Workflow: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`.

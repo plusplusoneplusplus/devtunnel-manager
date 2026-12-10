@@ -518,14 +518,19 @@ checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
 name = "devtunnel-sidecar"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "clap",
+ "futures-util",
  "reqwest",
+ "russh",
+ "russh-keys",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tunnels",
  "url",
  "wiremock",

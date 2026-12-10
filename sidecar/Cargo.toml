@@ -28,6 +28,12 @@ tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "c16eb5a16b5
 url = "2.5.9"
 
 [dev-dependencies]
+# For the mock relay in tests/relay_mock.rs; pinned to what `tunnels` uses.
+async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+russh = { version = "=0.37.1", default-features = false, features = ["openssl", "flate2"] }
+russh-keys = { version = "=0.37.1", default-features = false, features = ["openssl"] }
+tokio-tungstenite = "0.29"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util"] }
 wiremock = "0.6.5"
