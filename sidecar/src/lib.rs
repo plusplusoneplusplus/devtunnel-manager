@@ -9,6 +9,8 @@
 //! - [`jwt`]: unverified parsing of tunnel access token claims (expiry, scopes).
 //! - [`api`]: the tunnel management REST API (tunnels, ports, endpoints, tokens).
 //! - [`contracts`]: the JSON data contracts shared with the service.
+//! - [`relay`]: hosting and connecting through the relay, with reconnect
+//!   (wire protocol from Microsoft's `tunnels` crate).
 //!
 //! The protocol shapes follow Microsoft's MIT-licensed SDKs in
 //! <https://github.com/microsoft/dev-tunnels>.
@@ -18,6 +20,7 @@ pub mod auth;
 pub mod contracts;
 pub mod error;
 pub mod jwt;
+pub mod relay;
 pub mod store;
 pub mod tunnel_ref;
 

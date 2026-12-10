@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand};
 use devtunnel_sidecar::api::{self, Auth, GetOptions, ManagementClient};
 use devtunnel_sidecar::auth::{DeviceCodeFlow, Provider, now_secs};
 use devtunnel_sidecar::contracts::Tunnel;
+use devtunnel_sidecar::relay::{self, RelayEvent};
 use devtunnel_sidecar::store::{Credential, CredentialStore};
 use devtunnel_sidecar::tunnel_ref::TunnelRef;
 use devtunnel_sidecar::{Error, Result, jwt};
@@ -64,6 +65,23 @@ enum Command {
         tunnel: TunnelRef,
         #[arg(short, long)]
         port: u16,
+    },
+    /// Host the tunnel: forward relay connections to local ports until Ctrl+C.
+    Host {
+        tunnel: TunnelRef,
+        /// Local port to expose (repeatable). Default: every port on the tunnel.
+        #[arg(short, long = "port")]
+        ports: Vec<u16>,
+        /// Protocol for ports this adds: auto, http or https.
+        #[arg(long)]
+        protocol: Option<String>,
+    },
+    /// Connect as a client: forward the tunnel's ports to 127.0.0.1 until Ctrl+C.
+    Connect {
+        tunnel: TunnelRef,
+        /// Remote port to forward (repeatable). Default: every port on the tunnel.
+        #[arg(short, long = "port")]
+        ports: Vec<u16>,
     },
 }
 
@@ -351,9 +369,70 @@ async fn run_tunnel_command(
             })?;
             print_out(json_output, json!({ "url": url }), || url.clone());
         }
+        Command::Host {
+            tunnel,
+            ports,
+            protocol,
+        } => {
+            let tunnel = client.resolve(&tunnel).await?;
+            let options = relay::HostOptions {
+                tunnel,
+                ports,
+                protocol,
+            };
+            relay::host(client, options, |e| print_event(json_output, &e), ctrl_c()).await?;
+        }
+        Command::Connect { tunnel, ports } => {
+            let tunnel = client.resolve(&tunnel).await?;
+            relay::connect(
+                client,
+                &tunnel,
+                ports,
+                |e| print_event(json_output, &e),
+                ctrl_c(),
+            )
+            .await?;
+        }
         Command::Login(_) | Command::Logout | Command::Status => unreachable!("handled in run"),
     }
     Ok(())
+}
+
+async fn ctrl_c() {
+    // If the handler cannot be installed, run until killed.
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Relay progress: JSON lines on stdout with `--json`, else text on stderr.
+fn print_event(json_output: bool, event: &RelayEvent) {
+    if json_output {
+        println!("{}", serde_json::to_string(event).unwrap_or_default());
+        return;
+    }
+    match event {
+        RelayEvent::Connecting { attempt } if *attempt > 1 => {
+            eprintln!("Connecting (attempt {attempt})...")
+        }
+        RelayEvent::Connecting { .. } => eprintln!("Connecting..."),
+        RelayEvent::Connected { ports } => {
+            eprintln!("Connected. Press Ctrl+C to stop.");
+            for p in ports {
+                eprintln!("  port {} -> {}", p.port, p.address);
+            }
+        }
+        RelayEvent::Disconnected {
+            reason,
+            retry_in_ms,
+        } => {
+            eprintln!(
+                "Disconnected: {reason}. Retrying in {:.1}s.",
+                *retry_in_ms as f64 / 1000.0
+            )
+        }
+        RelayEvent::Stopped => eprintln!("Stopped."),
+    }
 }
 
 fn describe_tunnel(t: &Tunnel) -> String {
