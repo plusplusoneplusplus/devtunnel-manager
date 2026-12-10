@@ -11,3 +11,12 @@ Standalone, Electron-free Microsoft Dev Tunnels host management for Node (`@plus
 - Every process, filesystem, clock, and env dependency is injectable, so tests run under plain Node. Keep it that way, and keep tests passing on Linux, macOS and Windows.
 - Ships CommonJS from `dist/` so an Electron main process can load it.
 - Workflow: `npm ci`, `npm run build`, `npm run test:run`.
+
+## sidecar/ (Rust, standalone)
+
+`sidecar/` is a separate Cargo project (`dtm` binary, `devtunnel_sidecar` lib) that reimplements the Dev Tunnels client primitives in Rust: device-code sign-in (GitHub/Entra), credential file, management REST API, tunnel tokens. It is not wired into the Node library. The relay (host/connect) will reuse Microsoft's `tunnels` crate; sign-in, storage and REST are our own code.
+
+- No built-in OAuth client IDs: never copy Microsoft's or VS Code's; callers pass their own (`--client-id`, `DTM_GITHUB_CLIENT_ID`, `DTM_ENTRA_CLIENT_ID`).
+- Never log or print tokens except where the user asked for them (`dtm token`); use `jwt::describe` for diagnostics.
+- Tests use `wiremock` and must not need network or an account.
+- Workflow: `cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`.
