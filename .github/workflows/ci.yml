@@ -52,3 +52,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: Library builds without the CLI
+        run: cargo check --lib --no-default-features --locked
