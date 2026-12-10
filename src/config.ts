@@ -1,26 +1,20 @@
 /**
- * DevTunnel preference store (AC-01).
+ * Saved tunnel preference.
  *
- * The machine-global, opt-in DevTunnel exposure preference. It is persisted in a
- * dedicated versioned `desktop-devtunnel.json` under the shared `~/.coc` data dir
- * (never workspace- or repository-scoped) with three required fields —
- * `tunnelId`, `enabled`, and `version` — plus the optional `publicUrl` cache, all
- * written atomically (temp file + rename) so a crash mid-write can never leave a
- * half-written config behind.
+ * A small versioned JSON file (default `devtunnel.json`, see
+ * {@link DevTunnelConfigStore.fileName}) under a caller-chosen data directory,
+ * with three required fields (`tunnelId`, `enabled`, `version`) plus an optional
+ * `publicUrl` cache. Writes are atomic (temp file + rename), so a crash
+ * mid-write never leaves a half-written file.
  *
- * Semantics (AC-01):
- *   - Missing configuration means the feature is off (`enabled: false`).
- *   - Choosing **Start** persists `enabled: true`; **Stop** persists
- *     `enabled: false`; **Retry** does not change the enabled state.
- *   - The default tunnel ID is `<computer-name>-coc`, matching the PowerShell
- *     `config-devtunnel.ps1` default of `$env:COMPUTERNAME.ToLower()-coc`.
- *   - Malformed persisted content is surfaced as a {@link DevTunnelConfigError}
- *     rather than being silently treated as "off", so the caller can decide how
- *     to present it (AC-04) instead of masking a corrupted file.
+ *   - A missing file means hosting is off (`enabled: false`).
+ *   - Start persists `enabled: true`, Stop persists `enabled: false`, Retry
+ *     leaves it alone.
+ *   - The default tunnel ID is `<computer-name>-<suffix>`.
+ *   - Malformed content throws {@link DevTunnelConfigError} instead of being
+ *     treated as "off", so the caller decides how to present it.
  *
- * Like `update-check.ts` and `app-menu.ts`, this module imports NOTHING from
- * `electron`, so the config math stays unit-testable under plain Node. All
- * filesystem access flows through injectable seams so tests never touch disk.
+ * All filesystem access flows through injectable seams so tests never touch disk.
  */
 
 import * as fs from 'fs';
@@ -28,15 +22,18 @@ import * as os from 'os';
 import * as path from 'path';
 import { canonicalDevTunnelPublicUrl } from './host';
 
-/** The on-disk schema version for `desktop-devtunnel.json`. */
-export const DESKTOP_DEVTUNNEL_VERSION = 1;
+/** The on-disk schema version of the preference file. */
+export const DEVTUNNEL_CONFIG_VERSION = 1;
 
-/** The dedicated preference file name under the shared `~/.coc` data dir. */
-export const DESKTOP_DEVTUNNEL_FILENAME = 'desktop-devtunnel.json';
+/** The default preference file name under the caller's data dir. */
+export const DEVTUNNEL_CONFIG_FILENAME = 'devtunnel.json';
+
+/** The default tunnel-ID suffix: `<computer-name>-devtunnel`. */
+export const DEVTUNNEL_DEFAULT_SUFFIX = 'devtunnel';
 
 /** The persisted, machine-global DevTunnel exposure preference. */
 export interface DevTunnelConfig {
-    /** The stable DevTunnel ID to host (e.g. `<computer-name>-coc`). */
+    /** The stable DevTunnel ID to host (e.g. `<computer-name>-devtunnel`). */
     tunnelId: string;
     /** The feature gate — off by default; toggled by Start/Stop. */
     enabled: boolean;
@@ -55,7 +52,7 @@ export interface DevTunnelConfig {
 }
 
 /**
- * A malformed or unreadable `desktop-devtunnel.json`. Distinct from a *missing*
+ * A malformed or unreadable preference file. Distinct from a *missing*
  * file (which is a valid "feature off" state), so callers can present a corrupt
  * config as an error rather than silently defaulting to off.
  */
@@ -74,15 +71,21 @@ export interface DevTunnelConfigStore {
     ensureDir?: (dir: string) => void;
     /**
      * The tunnel-ID suffix to use when generating a first-run (ENOENT) or
-     * corrupt-file fallback config. Defaults to `'coc'`. Pass `'coccontainer'`
-     * from the CoCContainer desktop so the two products never claim the same
-     * default tunnel identity on the same machine.
+     * corrupt-file fallback config. Defaults to {@link DEVTUNNEL_DEFAULT_SUFFIX}.
+     * Give each app its own suffix so two apps on one machine never claim the
+     * same default tunnel.
      */
     defaultSuffix?: string;
+    /** The preference file name. Defaults to {@link DEVTUNNEL_CONFIG_FILENAME}. */
+    fileName?: string;
 }
 
-function configPath(dataDir: string): string {
-    return path.join(dataDir, DESKTOP_DEVTUNNEL_FILENAME);
+function configFileName(store: DevTunnelConfigStore): string {
+    return store.fileName || DEVTUNNEL_CONFIG_FILENAME;
+}
+
+function configPath(dataDir: string, store: DevTunnelConfigStore): string {
+    return path.join(dataDir, configFileName(store));
 }
 
 /**
@@ -90,16 +93,12 @@ function configPath(dataDir: string): string {
  *
  * The name is reduced to the leading host label (dropping any DNS domain),
  * lowercased, and stripped down to the `[a-z0-9-]` characters a DevTunnel ID
- * allows. This mirrors `config-devtunnel.ps1`'s `$env:COMPUTERNAME.ToLower()-coc`
- * while staying safe for the arbitrary values `os.hostname()` can return.
- *
- * The `suffix` parameter defaults to `'coc'` for the main CoC desktop and should
- * be `'coccontainer'` for CoCContainer so the two products never contend for the
- * same default tunnel identity on the same machine.
+ * allows, so it stays safe for the arbitrary values `os.hostname()` can return.
+ * Give each app its own `suffix` so two apps never contend for one tunnel.
  */
 export function defaultTunnelId(
     computerName: string = os.hostname(),
-    suffix: string = 'coc',
+    suffix: string = DEVTUNNEL_DEFAULT_SUFFIX,
 ): string {
     const base = (computerName || '')
         .split('.')[0]
@@ -107,12 +106,12 @@ export function defaultTunnelId(
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-+|-+$/g, '');
-    const safeSuffix = (suffix || 'coc')
+    const safeSuffix = (suffix || DEVTUNNEL_DEFAULT_SUFFIX)
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, '-')
-        .replace(/^-+|-+$/g, '') || 'coc';
-    return `${base || 'desktop'}-${safeSuffix}`;
+        .replace(/^-+|-+$/g, '') || DEVTUNNEL_DEFAULT_SUFFIX;
+    return `${base || 'host'}-${safeSuffix}`;
 }
 
 /** The default, feature-off config for a machine with no saved preference. */
@@ -123,7 +122,7 @@ export function defaultDevTunnelConfig(
     return {
         tunnelId: defaultTunnelId(computerName, suffix),
         enabled: false,
-        version: DESKTOP_DEVTUNNEL_VERSION,
+        version: DEVTUNNEL_CONFIG_VERSION,
     };
 }
 
@@ -135,17 +134,17 @@ export function defaultDevTunnelConfig(
  */
 export function parseDevTunnelConfig(raw: unknown): DevTunnelConfig {
     if (!raw || typeof raw !== 'object') {
-        throw new DevTunnelConfigError(`${DESKTOP_DEVTUNNEL_FILENAME} is not a JSON object`);
+        throw new DevTunnelConfigError('Dev tunnel config is not a JSON object');
     }
     const obj = raw as Record<string, unknown>;
     if (typeof obj.tunnelId !== 'string' || obj.tunnelId.trim() === '') {
-        throw new DevTunnelConfigError(`${DESKTOP_DEVTUNNEL_FILENAME} is missing a valid "tunnelId"`);
+        throw new DevTunnelConfigError('Dev tunnel config is missing a valid "tunnelId"');
     }
     if (typeof obj.enabled !== 'boolean') {
-        throw new DevTunnelConfigError(`${DESKTOP_DEVTUNNEL_FILENAME} is missing a valid "enabled" flag`);
+        throw new DevTunnelConfigError('Dev tunnel config is missing a valid "enabled" flag');
     }
     if (typeof obj.version !== 'number' || !Number.isInteger(obj.version) || obj.version < 1) {
-        throw new DevTunnelConfigError(`${DESKTOP_DEVTUNNEL_FILENAME} has an invalid "version"`);
+        throw new DevTunnelConfigError('Dev tunnel config has an invalid "version"');
     }
     const config: DevTunnelConfig = {
         tunnelId: obj.tunnelId.trim(),
@@ -176,20 +175,20 @@ export function readDevTunnelConfig(
     const readText = store.readText ?? ((p) => fs.readFileSync(p, 'utf8'));
     let text: string;
     try {
-        text = readText(configPath(dataDir));
+        text = readText(configPath(dataDir, store));
     } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
             return defaultDevTunnelConfig(undefined, store.defaultSuffix);
         }
         throw new DevTunnelConfigError(
-            `Failed to read ${DESKTOP_DEVTUNNEL_FILENAME}: ${(err as Error).message}`,
+            `Failed to read ${configFileName(store)}: ${(err as Error).message}`,
         );
     }
     let parsed: unknown;
     try {
         parsed = JSON.parse(text);
     } catch {
-        throw new DevTunnelConfigError(`${DESKTOP_DEVTUNNEL_FILENAME} contains invalid JSON`);
+        throw new DevTunnelConfigError(`${configFileName(store)} contains invalid JSON`);
     }
     return parseDevTunnelConfig(parsed);
 }
@@ -222,7 +221,7 @@ export function writeDevTunnelConfig(
     const writeText = store.writeText ?? ((p, data) => fs.writeFileSync(p, data));
     const rename = store.rename ?? ((from, to) => fs.renameSync(from, to));
     ensureDir(dataDir);
-    const finalPath = configPath(dataDir);
+    const finalPath = configPath(dataDir, store);
     const tmpPath = `${finalPath}.tmp`;
     writeText(tmpPath, `${JSON.stringify(normalized, null, 2)}\n`);
     rename(tmpPath, finalPath);
@@ -240,7 +239,7 @@ export function setDevTunnelEnabled(
     const next: DevTunnelConfig = {
         ...currentOrDefault(dataDir, store),
         enabled,
-        version: DESKTOP_DEVTUNNEL_VERSION,
+        version: DEVTUNNEL_CONFIG_VERSION,
     };
     writeDevTunnelConfig(dataDir, next, store);
     return next;
@@ -264,7 +263,7 @@ export function setDevTunnelId(
     const next: DevTunnelConfig = {
         ...current,
         tunnelId: trimmed,
-        version: DESKTOP_DEVTUNNEL_VERSION,
+        version: DEVTUNNEL_CONFIG_VERSION,
     };
     // A different tunnel has a different service-assigned URL, so the cached
     // one stops being trustworthy the moment the ID changes.
@@ -293,7 +292,7 @@ export function setDevTunnelPublicUrl(
     const next: DevTunnelConfig = {
         ...currentOrDefault(dataDir, store),
         publicUrl: normalized,
-        version: DESKTOP_DEVTUNNEL_VERSION,
+        version: DEVTUNNEL_CONFIG_VERSION,
     };
     writeDevTunnelConfig(dataDir, next, store);
     return next;

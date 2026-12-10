@@ -32,7 +32,7 @@ import {
 } from '../src/host';
 import type { DevTunnelConfigureResult } from '../src/cli';
 
-const TUNNEL = 'box-coc';
+const TUNNEL = 'my-box';
 const PORT = 4000;
 const URL_TIMEOUT_MS = 5_000;
 const RESTART_INTERVAL_MS = 60_000;
@@ -191,10 +191,10 @@ async function bringOnline(h: Harness, port = PORT): Promise<FakeHostProcess> {
 describe('selectDevTunnelUrl', () => {
     it('prefers the URL whose host label matches the active port', () => {
         const text = [
-            'Hosting port 22 at https://box-coc-22.usw2.devtunnels.ms/',
-            'Hosting port 4000 at https://box-coc-4000.usw2.devtunnels.ms/',
+            'Hosting port 22 at https://my-box-22.usw2.devtunnels.ms/',
+            'Hosting port 4000 at https://my-box-4000.usw2.devtunnels.ms/',
         ].join('\n');
-        expect(selectDevTunnelUrl(text, 4000)).toBe('https://box-coc-4000.usw2.devtunnels.ms');
+        expect(selectDevTunnelUrl(text, 4000)).toBe('https://my-box-4000.usw2.devtunnels.ms');
     });
 
     it('returns the canonical <code>-<port> form when host prints both shapes', () => {
@@ -210,13 +210,13 @@ describe('selectDevTunnelUrl', () => {
     });
 
     it('falls back to the first devtunnels URL when none matches the port', () => {
-        const text = 'Dashboard: https://box-coc.usw2.devtunnels.ms/ (no port label)';
-        expect(selectDevTunnelUrl(text, 4000)).toBe('https://box-coc.usw2.devtunnels.ms/');
+        const text = 'Dashboard: https://my-box.usw2.devtunnels.ms/ (no port label)';
+        expect(selectDevTunnelUrl(text, 4000)).toBe('https://my-box.usw2.devtunnels.ms/');
     });
 
     it('strips trailing punctuation from a captured URL', () => {
-        const text = 'Open (https://box-coc-4000.usw2.devtunnels.ms/).';
-        expect(selectDevTunnelUrl(text, 4000)).toBe('https://box-coc-4000.usw2.devtunnels.ms');
+        const text = 'Open (https://my-box-4000.usw2.devtunnels.ms/).';
+        expect(selectDevTunnelUrl(text, 4000)).toBe('https://my-box-4000.usw2.devtunnels.ms');
     });
 
     it('returns undefined when no devtunnels URL is present', () => {
@@ -231,11 +231,11 @@ describe('devTunnelUrlMatchesPort', () => {
     });
 
     it('matches when the host label encodes the port', () => {
-        expect(devTunnelUrlMatchesPort('https://box-coc-4000.usw2.devtunnels.ms/', 4000)).toBe(true);
+        expect(devTunnelUrlMatchesPort('https://my-box-4000.usw2.devtunnels.ms/', 4000)).toBe(true);
     });
 
     it('does not match an unrelated port or a non-URL', () => {
-        expect(devTunnelUrlMatchesPort('https://box-coc-8080.usw2.devtunnels.ms/', 4000)).toBe(false);
+        expect(devTunnelUrlMatchesPort('https://my-box-8080.usw2.devtunnels.ms/', 4000)).toBe(false);
         expect(devTunnelUrlMatchesPort('not-a-url', 4000)).toBe(false);
     });
 });
@@ -314,16 +314,16 @@ describe('readDevTunnelPublicUrl', () => {
     it('returns the canonical Port URI for the requested port', async () => {
         const runner = vi.fn(async () => ({ exitCode: 0, stdout: listOutput, stderr: '' }));
         await expect(
-            readDevTunnelPublicUrl({ tunnelId: 'box-coc', port: 4000, cliPath: 'devtunnel', runner }),
+            readDevTunnelPublicUrl({ tunnelId: 'my-box', port: 4000, cliPath: 'devtunnel', runner }),
         ).resolves.toBe('https://k0n84s8w-4000.usw2.devtunnels.ms');
-        expect(runner).toHaveBeenCalledWith('devtunnel', ['port', 'list', 'box-coc']);
+        expect(runner).toHaveBeenCalledWith('devtunnel', ['port', 'list', 'my-box']);
     });
 
     it('reads a JSON portUri too', async () => {
         const json = JSON.stringify({ ports: [{ portNumber: 4000, protocol: 'http', portUri: 'https://k0n84s8w-4000.usw2.devtunnels.ms/' }] });
         const runner = vi.fn(async () => ({ exitCode: 0, stdout: json, stderr: '' }));
         await expect(
-            readDevTunnelPublicUrl({ tunnelId: 'box-coc', port: 4000, cliPath: 'devtunnel', runner }),
+            readDevTunnelPublicUrl({ tunnelId: 'my-box', port: 4000, cliPath: 'devtunnel', runner }),
         ).resolves.toBe('https://k0n84s8w-4000.usw2.devtunnels.ms');
     });
 
@@ -342,14 +342,14 @@ describe('resolveUrlTimeoutMs', () => {
         expect(resolveUrlTimeoutMs({})).toBe(30_000);
     });
 
-    it('honors a positive-integer COC_DEVTUNNEL_URL_TIMEOUT override (seconds)', () => {
-        expect(resolveUrlTimeoutMs({ COC_DEVTUNNEL_URL_TIMEOUT: '45' })).toBe(45_000);
+    it('honors a positive-integer DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC override (seconds)', () => {
+        expect(resolveUrlTimeoutMs({ DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC: '45' })).toBe(45_000);
     });
 
     it('ignores a zero, negative, or non-numeric override', () => {
-        expect(resolveUrlTimeoutMs({ COC_DEVTUNNEL_URL_TIMEOUT: '0' })).toBe(30_000);
-        expect(resolveUrlTimeoutMs({ COC_DEVTUNNEL_URL_TIMEOUT: '-5' })).toBe(30_000);
-        expect(resolveUrlTimeoutMs({ COC_DEVTUNNEL_URL_TIMEOUT: 'soon' })).toBe(30_000);
+        expect(resolveUrlTimeoutMs({ DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC: '0' })).toBe(30_000);
+        expect(resolveUrlTimeoutMs({ DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC: '-5' })).toBe(30_000);
+        expect(resolveUrlTimeoutMs({ DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC: 'soon' })).toBe(30_000);
     });
 });
 
@@ -358,8 +358,8 @@ describe('resolveRestartIntervalMs', () => {
         expect(resolveRestartIntervalMs({})).toBe(6 * 60 * 60 * 1_000);
     });
 
-    it('honors a positive-integer COC_DEVTUNNEL_RESTART_INTERVAL_HOURS override', () => {
-        expect(resolveRestartIntervalMs({ COC_DEVTUNNEL_RESTART_INTERVAL_HOURS: '2' })).toBe(
+    it('honors a positive-integer DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS override', () => {
+        expect(resolveRestartIntervalMs({ DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS: '2' })).toBe(
             2 * 60 * 60 * 1_000,
         );
     });
@@ -367,7 +367,7 @@ describe('resolveRestartIntervalMs', () => {
     it('falls back to 6 hours for zero, negative, non-numeric, or empty input', () => {
         // `0` is invalid input, not an off switch — periodic restarts cannot be disabled.
         for (const raw of ['0', '-1', 'abc', '', ' ', '1.5']) {
-            expect(resolveRestartIntervalMs({ COC_DEVTUNNEL_RESTART_INTERVAL_HOURS: raw })).toBe(
+            expect(resolveRestartIntervalMs({ DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS: raw })).toBe(
                 6 * 60 * 60 * 1_000,
             );
         }
@@ -421,7 +421,7 @@ describe('DevTunnelHostManager.start', () => {
         const h = makeManager();
         const started = h.manager.start({ tunnelId: TUNNEL, port: PORT });
         await flush();
-        h.last().emit(`ssh https://box-coc-22.usw2.devtunnels.ms/\nhttp ${urlFor(PORT)}\n`);
+        h.last().emit(`ssh https://my-box-22.usw2.devtunnels.ms/\nhttp ${urlFor(PORT)}\n`);
         const state = await started;
         expect(state.publicUrl).toBe(canonicalUrlFor(PORT));
     });
@@ -594,7 +594,7 @@ describe('DevTunnelHostManager.stop / dispose', () => {
         expect(h.timers.pending()).toEqual([]);
     });
 
-    it('never terminates the CoC server: the manager holds no server reference', async () => {
+    it('never terminates the exposed server: the manager holds no server reference', async () => {
         const serverChild = { kill: vi.fn() };
         const h = makeManager();
         await bringOnline(h);
@@ -681,19 +681,19 @@ describe('DevTunnelHostManager.reconfigure', () => {
     it('stops the old host and starts the newly configured tunnel while enabled', async () => {
         const h = makeManager();
         const proc0 = await bringOnline(h);
-        const reconfigured = h.manager.reconfigure({ tunnelId: 'other-coc' });
+        const reconfigured = h.manager.reconfigure({ tunnelId: 'other-tunnel' });
         expect(proc0.killed).toBe(true);
         await flush();
-        expect(h.last().tunnelId).toBe('other-coc');
-        h.last().emit('https://other-coc-4000.usw2.devtunnels.ms/');
+        expect(h.last().tunnelId).toBe('other-tunnel');
+        h.last().emit('https://other-tunnel-4000.usw2.devtunnels.ms/');
         const state = await reconfigured;
         expect(state.status).toBe('online');
-        expect(state.publicUrl).toBe('https://other-coc-4000.usw2.devtunnels.ms');
+        expect(state.publicUrl).toBe('https://other-tunnel-4000.usw2.devtunnels.ms');
     });
 
     it('while disabled only records the new id and stays off', async () => {
         const h = makeManager();
-        const state = await h.manager.reconfigure({ tunnelId: 'other-coc' });
+        const state = await h.manager.reconfigure({ tunnelId: 'other-tunnel' });
         expect(state.status).toBe('off');
         expect(h.procs).toHaveLength(0);
     });
@@ -804,7 +804,7 @@ describe('DevTunnelHostManager periodic restart', () => {
 
         const reconfigured = makeManager();
         await bringOnline(reconfigured);
-        void reconfigured.manager.reconfigure({ tunnelId: 'other-coc' });
+        void reconfigured.manager.reconfigure({ tunnelId: 'other-tunnel' });
         await flush();
         // Only the new attempt's URL deadline remains — the old restart clock is gone.
         expect(reconfigured.timers.pending()).toEqual([URL_TIMEOUT_MS]);
@@ -845,15 +845,15 @@ describe('computeBackoffMs jitter', () => {
 describe('resolveLivenessIntervalMs', () => {
     it('defaults to 60s and honours a positive-integer seconds override', () => {
         expect(resolveLivenessIntervalMs({})).toBe(60_000);
-        expect(resolveLivenessIntervalMs({ COC_DEVTUNNEL_LIVENESS_INTERVAL_SEC: '15' })).toBe(15_000);
-        expect(resolveLivenessIntervalMs({ COC_DEVTUNNEL_LIVENESS_INTERVAL_SEC: '0' })).toBe(60_000);
-        expect(resolveLivenessIntervalMs({ COC_DEVTUNNEL_LIVENESS_INTERVAL_SEC: 'x' })).toBe(60_000);
+        expect(resolveLivenessIntervalMs({ DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC: '15' })).toBe(15_000);
+        expect(resolveLivenessIntervalMs({ DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC: '0' })).toBe(60_000);
+        expect(resolveLivenessIntervalMs({ DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC: 'x' })).toBe(60_000);
     });
 });
 
 describe('parseDevTunnelHostConnections', () => {
     it('reads the text-table row', () => {
-        const out = ['Tunnel ID             : box-coc.usw2', 'Host connections      : 1', 'Client connections    : 0'].join('\n');
+        const out = ['Tunnel ID             : my-box.usw2', 'Host connections      : 1', 'Client connections    : 0'].join('\n');
         expect(parseDevTunnelHostConnections(out)).toBe(1);
         expect(parseDevTunnelHostConnections('Host connections : 0')).toBe(0);
     });

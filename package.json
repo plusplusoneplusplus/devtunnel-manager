@@ -1,6 +1,6 @@
 {
   "name": "@plusplusoneplusplus/devtunnel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Electron-free Microsoft Dev Tunnels management: CLI reconciliation, host lifecycle with reconnect, and a persisted on/off preference",
   "license": "MIT",

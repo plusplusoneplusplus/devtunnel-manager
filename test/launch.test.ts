@@ -29,7 +29,7 @@ import {
 } from '../src/launch';
 import type { DevTunnelHostState } from '../src/host';
 
-const DATA_DIR = '/home/user/.coc';
+const DATA_DIR = '/home/user/.myapp';
 
 /** Flush the microtask queue (and one macrotask) so fire-and-forget work runs. */
 function flush(): Promise<void> {
@@ -72,7 +72,7 @@ function recordingManager(
 function baseDeps(overrides: Partial<AutoStartDevTunnelDeps> = {}): AutoStartDevTunnelDeps {
     return {
         port: 4000,
-        readConfig: () => ({ tunnelId: 'mybox-coc', enabled: true, version: 1 }),
+        readConfig: () => ({ tunnelId: 'mymy-box', enabled: true, version: 1 }),
         manager: recordingManager().manager,
         log: () => { /* silent */ },
         ...overrides,
@@ -81,8 +81,8 @@ function baseDeps(overrides: Partial<AutoStartDevTunnelDeps> = {}): AutoStartDev
 
 describe('shouldAutoStartTunnel', () => {
     it('auto-starts only when the persisted preference is enabled', () => {
-        expect(shouldAutoStartTunnel({ tunnelId: 'a-coc', enabled: true, version: 1 })).toBe(true);
-        expect(shouldAutoStartTunnel({ tunnelId: 'a-coc', enabled: false, version: 1 })).toBe(false);
+        expect(shouldAutoStartTunnel({ tunnelId: 'a-tunnel', enabled: true, version: 1 })).toBe(true);
+        expect(shouldAutoStartTunnel({ tunnelId: 'a-tunnel', enabled: false, version: 1 })).toBe(false);
     });
 
     it('stays off for the default (never-configured) preference', () => {
@@ -95,7 +95,7 @@ describe('autoStartDevTunnelOnLaunch — enabled path', () => {
         const { manager, calls } = recordingManager();
         const initiated = autoStartDevTunnelOnLaunch(baseDeps({
             port: 4321,
-            readConfig: () => ({ tunnelId: 'mybox-coc', enabled: true, version: 1 }),
+            readConfig: () => ({ tunnelId: 'mymy-box', enabled: true, version: 1 }),
             manager,
         }));
 
@@ -104,7 +104,7 @@ describe('autoStartDevTunnelOnLaunch — enabled path', () => {
         expect(calls).toHaveLength(0);
         await flush();
         expect(calls).toHaveLength(1);
-        expect(calls[0].params).toEqual({ tunnelId: 'mybox-coc', port: 4321 });
+        expect(calls[0].params).toEqual({ tunnelId: 'mymy-box', port: 4321 });
         expect(calls[0].opts).toEqual({ trigger: 'launch' });
     });
 });
@@ -113,7 +113,7 @@ describe('autoStartDevTunnelOnLaunch — off path', () => {
     it('does nothing when the preference is disabled', async () => {
         const { manager, calls } = recordingManager();
         const initiated = autoStartDevTunnelOnLaunch(baseDeps({
-            readConfig: () => ({ tunnelId: 'mybox-coc', enabled: false, version: 1 }),
+            readConfig: () => ({ tunnelId: 'mymy-box', enabled: false, version: 1 }),
             manager,
         }));
 
@@ -126,7 +126,7 @@ describe('autoStartDevTunnelOnLaunch — off path', () => {
         const { manager, calls } = recordingManager();
         const log = vi.fn();
         const initiated = autoStartDevTunnelOnLaunch(baseDeps({
-            readConfig: () => { throw new Error('desktop-devtunnel.json contains invalid JSON'); },
+            readConfig: () => { throw new Error('devtunnel.json contains invalid JSON'); },
             manager,
             log,
         }));
@@ -218,7 +218,7 @@ describe('relaunch auto-start decision through the real preference store (AC-01 
         expect(calls[0].opts.trigger).toBe('launch');
         expect(calls[0].params.port).toBe(5000);
         // The persisted default id round-trips through the store.
-        expect(calls[0].params.tunnelId).toMatch(/-coc$/);
+        expect(calls[0].params.tunnelId).toMatch(/-devtunnel$/);
     });
 
     it('a relaunch after Stop fires no launch attempt', async () => {

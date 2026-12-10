@@ -22,7 +22,7 @@ import {
     resolveDevTunnelCliPath,
 } from '../src/cli';
 
-const TUNNEL = 'box-coc';
+const TUNNEL = 'my-box';
 const CLI = '/opt/devtunnel';
 const PORT = 4000;
 
@@ -72,30 +72,29 @@ describe('resolveDevTunnelCliPath', () => {
         const resolved = resolveDevTunnelCliPath({
             platform: 'linux',
             env: { PATH: '/usr/bin:/opt/dt' },
-            homeDir: '/home/u',
             fileExists: (p) => p === hit,
         });
         expect(resolved).toBe(hit);
     });
 
-    it('falls back to ~/.coc/bin/devtunnel.exe on Windows when PATH misses', () => {
-        const fallback = path.join('C:\\Users\\me', '.coc', 'bin', 'devtunnel.exe');
+    it('falls back to extraDirs on Windows when PATH misses', () => {
+        const fallback = path.join('C:\\apps\\bin', 'devtunnel.exe');
         const resolved = resolveDevTunnelCliPath({
             platform: 'win32',
             env: { PATH: 'C:\\Windows;C:\\tools' },
-            homeDir: 'C:\\Users\\me',
+            extraDirs: ['C:\\apps\\bin'],
             fileExists: (p) => p === fallback,
         });
         expect(resolved).toBe(fallback);
     });
 
-    it('prefers a PATH hit over the ~/.coc/bin fallback', () => {
+    it('prefers a PATH hit over extraDirs', () => {
         const pathHit = path.join('C:\\tools', 'devtunnel.exe');
-        const fallback = path.join('C:\\Users\\me', '.coc', 'bin', 'devtunnel.exe');
+        const fallback = path.join('C:\\apps\\bin', 'devtunnel.exe');
         const resolved = resolveDevTunnelCliPath({
             platform: 'win32',
             env: { PATH: 'C:\\tools' },
-            homeDir: 'C:\\Users\\me',
+            extraDirs: ['C:\\apps\\bin'],
             fileExists: (p) => p === pathHit || p === fallback,
         });
         expect(resolved).toBe(pathHit);
@@ -106,7 +105,7 @@ describe('resolveDevTunnelCliPath', () => {
             resolveDevTunnelCliPath({
                 platform: 'win32',
                 env: { PATH: 'C:\\Windows' },
-                homeDir: 'C:\\Users\\me',
+                extraDirs: ['C:\\apps\\bin'],
                 fileExists: () => false,
             }),
         ).toBeUndefined();
@@ -238,7 +237,7 @@ describe('configureDevTunnel — create/reuse and HTTP-port reconciliation', () 
         expect(calls.some((c) => c[1] === 'delete')).toBe(false);
     });
 
-    it('replaces a single stale HTTP port with the active CoC port', async () => {
+    it('replaces a single stale HTTP port with the requested port', async () => {
         const { result, calls } = await configure({
             create: res({ exitCode: 1, stdout: 'already exists' }),
             list: res({ stdout: JSON.stringify([{ port: 5000, protocol: 'http' }]) }),
@@ -364,7 +363,7 @@ describe('configureDevTunnel — no anonymous / install / login commands', () =>
         }
         // The only subcommands issued.
         expect(calls.map((c) => c.slice(0, 2).join(' '))).toEqual([
-            'create box-coc',
+            'create my-box',
             'port list',
             'port delete',
             'port create',
@@ -400,7 +399,7 @@ describe('ensureDevTunnelHttpBinding', () => {
         const result = await ensureDevTunnelHttpBinding({
             tunnelId: TUNNEL,
             port: PORT,
-            resolve: { platform: 'win32', env: { PATH: '' }, homeDir: 'C:\\u', fileExists: () => false },
+            resolve: { platform: 'win32', env: { PATH: '' }, fileExists: () => false },
             runner: async () => {
                 ran = true;
                 return res();
@@ -416,7 +415,7 @@ describe('ensureDevTunnelHttpBinding', () => {
         const result = await ensureDevTunnelHttpBinding({
             tunnelId: TUNNEL,
             port: PORT,
-            resolve: { platform: 'linux', env: { PATH: '/opt/dt' }, homeDir: '/home/u', fileExists: (p) => p === hit },
+            resolve: { platform: 'linux', env: { PATH: '/opt/dt' }, fileExists: (p) => p === hit },
             runner,
         });
         expect(result).toEqual({ ok: true, port: PORT });

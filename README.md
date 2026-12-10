@@ -60,11 +60,11 @@ The tunnel is never created with anonymous access, so visitors sign in with the 
 
 **Tunnel and port setup.** `ensureDevTunnelHttpBinding({ tunnelId, port })` creates the tunnel if it doesn't exist and makes sure it has exactly one HTTP port, the one you asked for. It replaces a stale port and refuses to guess when the tunnel has several. Failures come back as a category (`cli-missing`, `not-logged-in`, `multiple-http-ports`, `reconcile-failed` and so on) with a user-facing message, not an exception. `readDevTunnelHttpPort` reads the bound port without changing anything.
 
-**Finding the CLI.** `resolveDevTunnelCliPath()` searches `PATH`, then `~/.coc/bin`.
+**Finding the CLI.** `resolveDevTunnelCliPath({ extraDirs })` searches `PATH`, then any extra directories you pass (for example an app-private `bin` folder). The setup, hosting and URL helpers accept the same options as `resolve`.
 
 **Public URL.** Dev Tunnels assigns the web URL itself, as `https://<code>-<port>.<region>.devtunnels.ms`. The tunnel ID never appears in it, but the URL stays the same for the life of a persistent tunnel. `readDevTunnelPublicUrl` looks it up with `devtunnel port list`, and helpers such as `selectDevTunnelUrl` and `canonicalDevTunnelPublicUrl` parse and normalize it.
 
-**Saved preference.** `readDevTunnelConfig(dataDir)` and `writeDevTunnelConfig(dataDir, config)` store `{ tunnelId, enabled, version, publicUrl? }` in `desktop-devtunnel.json` under a directory you choose, written atomically. A missing file means hosting is off. A corrupt one throws `DevTunnelConfigError` instead of silently resetting. `setDevTunnelEnabled`, `setDevTunnelId` and `setDevTunnelPublicUrl` update one field. `defaultTunnelId()` derives `<hostname>-<suffix>`.
+**Saved preference.** `readDevTunnelConfig(dataDir)` and `writeDevTunnelConfig(dataDir, config)` store `{ tunnelId, enabled, version, publicUrl? }` in `devtunnel.json` (or the `fileName` you pass in the store options) under a directory you choose, written atomically. A missing file means hosting is off. A corrupt one throws `DevTunnelConfigError` instead of silently resetting. `setDevTunnelEnabled`, `setDevTunnelId` and `setDevTunnelPublicUrl` update one field. `defaultTunnelId()` derives `<hostname>-devtunnel`; pass a `defaultSuffix` in the store options so each app on a machine gets its own tunnel.
 
 **Auto-start.** `autoStartDevTunnelOnLaunch({ port, readConfig, manager })` starts hosting on app launch when the saved preference is on. It never blocks or throws, so a tunnel problem can't delay your app's startup.
 
@@ -72,11 +72,11 @@ The tunnel is never created with anonymous access, so visitors sign in with the 
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
-| `COC_DEVTUNNEL_URL_TIMEOUT` | 30 | Seconds to wait for the host to print its public URL |
-| `COC_DEVTUNNEL_LIVENESS_INTERVAL_SEC` | 60 | Seconds between liveness probes |
-| `COC_DEVTUNNEL_RESTART_INTERVAL_HOURS` | 6 | Hours between periodic re-hosts |
+| `DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC` | 30 | Seconds to wait for the host to print its public URL |
+| `DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC` | 60 | Seconds between liveness probes |
+| `DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS` | 6 | Hours between periodic re-hosts |
 
-Each one can also be passed directly to `createDevTunnelHostManager` (`urlTimeoutMs`, `livenessIntervalMs`, `restartIntervalMs`).
+Each one can also be passed directly to `createDevTunnelHostManager` (`urlTimeoutMs`, `livenessIntervalMs`, `restartIntervalMs`), or you can pass your own `env` object.
 
 ## Testing your integration
 

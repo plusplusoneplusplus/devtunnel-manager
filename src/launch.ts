@@ -1,34 +1,25 @@
 /**
- * DevTunnel launch orchestration (AC-01 auto-start, AC-04 non-blocking).
+ * Launch-time auto-start.
  *
- * The Electron-free glue between the persisted preference (`config.ts`),
- * the host manager (`host.ts`), and the host app's bootstrap. Keeping the
- * launch-time decision here — not inline in the app — lets Vitest prove two
- * guarantees under plain Node without an Electron runtime:
+ * {@link shouldAutoStartTunnel} is the single gate: it reads only the persisted
+ * `enabled` flag (Start sets it, Stop clears it, Retry leaves it), so a relaunch
+ * after Start auto-starts and a relaunch after Stop stays off.
  *
- *   - AC-01 DoD#2 relaunch: Start persists `enabled: true` so a later launch
- *     auto-starts; Stop persists `enabled: false` so a later launch stays off.
- *     {@link shouldAutoStartTunnel} is the single launch-time gate, reading only
- *     the persisted `enabled` flag (Retry never changes it).
- *   - AC-04 non-blocking startup: a DevTunnel config/host failure never blocks or
- *     delays the local SPA. {@link autoStartDevTunnelOnLaunch} is invoked AFTER
- *     the window is already shown; it reads the preference and, when enabled,
- *     fires `manager.start(..., { trigger: 'launch' })` fire-and-forget. It never
- *     awaits the manager and never throws, so a malformed config or a manager
- *     that rejects can never interrupt the bootstrap path.
- *
- * This module imports nothing from `electron`.
+ * {@link autoStartDevTunnelOnLaunch} is meant to run after the app's UI is up.
+ * It fires `manager.start(..., { trigger: 'launch' })` without awaiting it and
+ * never throws, so a malformed config or a failing tunnel can never block or
+ * crash the app's startup.
  */
 
 import type { DevTunnelConfig } from './config';
 import type { DevTunnelHostState } from './host';
 
 /**
- * The single launch-time gate: should Desktop auto-start the tunnel this launch?
+ * The single launch-time gate: should the app auto-start the tunnel this launch?
  *
  * Reads ONLY the persisted `enabled` flag. Start persists `true`, Stop persists
  * `false`, and Retry never changes it — so a relaunch after Start auto-starts and
- * a relaunch after Stop stays off (AC-01 DoD#2). A missing preference reads as
+ * a relaunch after Stop stays off. A missing preference reads as
  * `enabled: false`, so a never-configured machine also stays off.
  */
 export function shouldAutoStartTunnel(config: DevTunnelConfig): boolean {
@@ -45,7 +36,7 @@ export interface DevTunnelLaunchManager {
 
 /** Injectable seams for {@link autoStartDevTunnelOnLaunch}. */
 export interface AutoStartDevTunnelDeps {
-    /** The active CoC server port the tunnel must expose (loopback-bound). */
+    /** The local port the tunnel must expose. */
     port: number;
     /**
      * Read the persisted preference. May throw (e.g. `DevTunnelConfigError` on a
@@ -54,7 +45,7 @@ export interface AutoStartDevTunnelDeps {
     readConfig: () => DevTunnelConfig;
     /** The host manager to kick — `start` is fired fire-and-forget. */
     manager: DevTunnelLaunchManager;
-    /** Bounded diagnostic sink (defaults to the desktop process stderr). */
+    /** Bounded diagnostic sink (defaults to process stderr). */
     log?: (message: string) => void;
 }
 
@@ -63,7 +54,7 @@ function errMessage(err: unknown): string {
 }
 
 /**
- * Auto-start the tunnel on launch when enabled — the AC-04 non-blocking guarantee
+ * Auto-start the tunnel on launch when enabled — the non-blocking guarantee
  * in code form. It is called AFTER the local SPA is already shown, reads the
  * persisted preference, and when enabled fires `manager.start(..., { trigger:
  * 'launch' })` fire-and-forget.
@@ -71,7 +62,7 @@ function errMessage(err: unknown): string {
  * Contract: this NEVER blocks (it does not await the manager) and NEVER throws (a
  * malformed config, or a manager that rejects OR throws synchronously, is
  * swallowed and logged). So a DevTunnel failure can never delay or crash the
- * desktop window. Returns `true` when a launch attempt was initiated, `false`
+ * app. Returns `true` when a launch attempt was initiated, `false`
  * when the feature is off or the preference was unreadable.
  */
 export function autoStartDevTunnelOnLaunch(deps: AutoStartDevTunnelDeps): boolean {

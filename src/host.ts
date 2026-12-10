@@ -1,43 +1,32 @@
 /**
- * DevTunnel host lifecycle (AC-03).
+ * Hosting lifecycle for one `devtunnel host` child.
  *
- * Ports the host lifecycle of `scripts/coc-serve-loop.ps1` (`Start-DevTunnel`,
- * `Select-DevTunnelUrl`, `Stop-DevTunnel`/`Stop-ProcessTree`) into an
- * Electron-free TypeScript module so Vitest can drive the state machine under
- * plain Node. Once the active CoC server is healthy and the HTTP binding is
- * reconciled (AC-02), the {@link DevTunnelHostManager}:
+ * Once the HTTP binding is reconciled, {@link DevTunnelHostManager}:
  *
- *   1. Starts exactly one managed `devtunnel host <id>` child — asynchronously,
- *      so it never delays or replaces the local SPA.
- *   2. Captures stdout/stderr and waits up to `COC_DEVTUNNEL_URL_TIMEOUT` seconds
- *      (default 30s) for the public `*.devtunnels.ms` URL that maps to the
- *      configured HTTP port, then goes Online and exposes the URL.
- *   3. Serializes Start / Stop / Retry / reconnect transitions so a second host
- *      child can never exist.
+ *   1. Starts exactly one managed `devtunnel host <id>` child, asynchronously.
+ *   2. Captures stdout/stderr and waits up to `DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC`
+ *      seconds (default 30) for the public `*.devtunnels.ms` URL that maps to
+ *      the configured port, then goes Online and exposes the URL.
+ *   3. Serializes Start / Stop / Retry / reconnect so a second host child can
+ *      never exist.
  *   4. On an unexpected exit while enabled, reconnects with exponential backoff
- *      starting at 2s and capped at 2 minutes, with ±20% jitter, resetting the
- *      backoff after a successful Online transition. A failed launch (auto-start)
- *      attempt also retries on this schedule, so a machine that boots offline
- *      recovers once the network is back. Retry cancels a pending backoff and
- *      attempts now. Stop and app quit cancel timers and terminate/reap the whole
- *      tunnel process tree.
- *   5. While Online, re-hosts the tunnel on a fixed interval (default 6 hours,
- *      overridable with `COC_DEVTUNNEL_RESTART_INTERVAL_HOURS`). Dev Tunnel host
- *      connections expire after long uptime — the child stays alive but stops
- *      serving — so this mirrors the shell serve-loop, which re-hosts the tunnel
- *      on every iteration. The restart is silent: no failure notification, just
- *      `online → starting → online`.
+ *      from 2 s, capped at 2 minutes, with ±20% jitter, resetting after a
+ *      successful Online transition. A failed launch attempt retries on the same
+ *      schedule, so a machine that boots offline recovers once the network is
+ *      back. Retry cancels a pending backoff and tries now. Stop and dispose
+ *      cancel timers and kill the host.
+ *   5. While Online, re-hosts on a fixed interval (default 6 hours,
+ *      `DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS`). Host connections can go
+ *      stale after long uptime (the child stays alive but stops serving). The
+ *      restart is silent: `online → starting → online`.
  *   6. While Online, when a liveness probe is supplied, asks the Dev Tunnels
- *      service every minute (default; `COC_DEVTUNNEL_LIVENESS_INTERVAL_SEC`
- *      overrides) how many hosts are connected. Two consecutive probes that
- *      report zero host connections mean the host silently dropped: the child is
- *      killed and the reconnect episode in (4) takes over. A probe that errors or
- *      cannot be parsed counts as unknown, never as a miss, so a flaky CLI call
- *      cannot tear down a working tunnel.
+ *      service every minute (default; `DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC`)
+ *      how many hosts are connected. Two consecutive probes reporting zero mean
+ *      the host silently dropped: the child is killed and (4) takes over. A probe
+ *      that errors or can't be parsed counts as unknown, never as a miss.
  *
- * The manager only ever owns the `devtunnel host` child — it holds no reference
- * to the CoC server handle, so stopping the tunnel or quitting Desktop can never
- * terminate an attached CoC server. This module imports nothing from `electron`.
+ * The manager owns only the `devtunnel host` child. It holds no reference to the
+ * server being exposed, so stopping the tunnel never stops that server.
  */
 
 import { spawn, ChildProcess } from 'child_process';
@@ -49,11 +38,12 @@ import {
     ensureDevTunnelHttpBinding,
     defaultDevTunnelCliRunner,
     resolveDevTunnelCliPath,
+    type ResolveDevTunnelCliDeps,
 } from './cli';
 
-/** Default readiness timeout (seconds) matching `coc-serve-loop.ps1`. */
+/** Default readiness timeout (seconds). */
 export const DEVTUNNEL_URL_TIMEOUT_DEFAULT_SEC = 30;
-/** Exponential-backoff floor for reconnects (2s), per AC-03. */
+/** Exponential-backoff floor for reconnects (2s). */
 export const DEVTUNNEL_BACKOFF_BASE_MS = 2_000;
 /** Exponential-backoff ceiling for reconnects (2 minutes). */
 export const DEVTUNNEL_BACKOFF_CAP_MS = 120_000;
@@ -67,13 +57,13 @@ export const DEVTUNNEL_LIVENESS_MISS_THRESHOLD = 2;
 export const DEVTUNNEL_RESTART_INTERVAL_DEFAULT_MS = 6 * 60 * 60 * 1_000;
 /** Cap on captured host output kept in memory / surfaced as bounded detail. */
 const MAX_OUTPUT_CHARS = 64 * 1024;
-/** Cap on user-facing / persisted detail so nothing unbounded leaks (AC-04). */
+/** Cap on user-facing / persisted detail so nothing unbounded leaks. */
 const MAX_DETAIL_CHARS = 2_000;
 
-/** The four externally observable tunnel states (mirrors the AC-01 menu row). */
+/** The four externally observable tunnel states. */
 export type DevTunnelHostStatus = 'off' | 'starting' | 'online' | 'failed';
 
-/** A normalized, secret-free failure surfaced to the menu / notification (AC-04). */
+/** A normalized, secret-free failure for UI or notifications. */
 export interface DevTunnelHostErrorInfo {
     category: DevTunnelErrorCategory;
     message: string;
@@ -92,11 +82,11 @@ export interface DevTunnelHostState {
 
 /**
  * Resolve the URL-readiness timeout in milliseconds. Reuses
- * `COC_DEVTUNNEL_URL_TIMEOUT` as a positive-integer seconds override (matching
- * the serve-loop), falling back to 30s for anything missing or malformed.
+ * `DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC` as a positive-integer seconds override,
+ * falling back to 30s for anything missing or malformed.
  */
 export function resolveUrlTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
-    const raw = env.COC_DEVTUNNEL_URL_TIMEOUT?.trim();
+    const raw = env.DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC?.trim();
     if (raw && /^[1-9][0-9]*$/.test(raw)) {
         return Number(raw) * 1_000;
     }
@@ -105,13 +95,13 @@ export function resolveUrlTimeoutMs(env: NodeJS.ProcessEnv = process.env): numbe
 
 /**
  * Resolve the periodic re-host interval in milliseconds.
- * `COC_DEVTUNNEL_RESTART_INTERVAL_HOURS` overrides it with a positive integer
+ * `DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS` overrides it with a positive integer
  * number of hours; anything else — including `0` — falls back to the 6-hour
  * default. There is deliberately no off switch: a host left up indefinitely is
  * the failure mode this exists to prevent.
  */
 export function resolveRestartIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
-    const raw = env.COC_DEVTUNNEL_RESTART_INTERVAL_HOURS?.trim();
+    const raw = env.DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS?.trim();
     if (raw && /^[1-9][0-9]*$/.test(raw)) {
         return Number(raw) * 60 * 60 * 1_000;
     }
@@ -120,11 +110,11 @@ export function resolveRestartIntervalMs(env: NodeJS.ProcessEnv = process.env): 
 
 /**
  * Resolve the liveness-probe interval in milliseconds.
- * `COC_DEVTUNNEL_LIVENESS_INTERVAL_SEC` overrides it with a positive integer
+ * `DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC` overrides it with a positive integer
  * number of seconds; anything else falls back to the 60-second default.
  */
 export function resolveLivenessIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
-    const raw = env.COC_DEVTUNNEL_LIVENESS_INTERVAL_SEC?.trim();
+    const raw = env.DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC?.trim();
     if (raw && /^[1-9][0-9]*$/.test(raw)) {
         return Number(raw) * 1_000;
     }
@@ -179,7 +169,6 @@ export async function probeDevTunnelHostConnections(
 
 /**
  * True when `url`'s port (or a host label like `…-4000-…`) matches `port`.
- * Ports `Test-DevTunnelUrlMatchesPort` from `coc-serve-loop.ps1`.
  */
 export function devTunnelUrlMatchesPort(url: string, port: number): boolean {
     let parsed: URL;
@@ -197,9 +186,8 @@ export function devTunnelUrlMatchesPort(url: string, port: number): boolean {
 
 /**
  * Extract the public tunnel URL for `port` from captured host output. Prefers a
- * `*.devtunnels.ms` URL whose port/label matches the active CoC port, falling
+ * `*.devtunnels.ms` URL whose port/label matches the configured port, falling
  * back to the first such URL. Returns `undefined` when none is present yet.
- * Ports `Select-DevTunnelUrl` from `coc-serve-loop.ps1`.
  *
  * `devtunnel host` prints the same address in two shapes —
  * `https://<code>.<cluster>.devtunnels.ms:<port>` and
@@ -241,7 +229,7 @@ const TUNNEL_CODE_LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
  *
  * Microsoft Dev Tunnels never puts the tunnel ID you choose (`devtunnel create
  * <id>`) into the URL: the host label is a service-assigned code, e.g.
- * `devtunnel create box-coc` → `https://k0n84s8w-4000.usw2.devtunnels.ms`. The
+ * `devtunnel create my-box` → `https://k0n84s8w-4000.usw2.devtunnels.ms`. The
  * code belongs to the persistent tunnel, so the URL stays the same for as long
  * as the tunnel exists and the port does not change. That is why the URL is
  * cached once it has been seen, instead of rebuilt from the tunnel ID.
@@ -319,7 +307,7 @@ export function canonicalDevTunnelPublicUrl(url: string): string | undefined {
 
 /**
  * The stable public URL for the persistent tunnel on `port`, from a URL the
- * tunnel reported earlier (cached in `desktop-devtunnel.json`). The tunnel code
+ * tunnel reported earlier (cached in the preference file). The tunnel code
  * and cluster come from the cached URL; only the port is swapped, because a
  * Dev Tunnels URL is `<code>-<port>`. Returns `undefined` when nothing usable is
  * cached, so a caller never shows a half-formed address. When `port` is omitted
@@ -353,9 +341,10 @@ export async function readDevTunnelPublicUrl(options: {
     tunnelId: string;
     port: number;
     cliPath?: string;
+    resolve?: ResolveDevTunnelCliDeps;
     runner?: DevTunnelCliRunner;
 }): Promise<string | undefined> {
-    const cliPath = options.cliPath ?? resolveDevTunnelCliPath();
+    const cliPath = options.cliPath ?? resolveDevTunnelCliPath(options.resolve);
     if (!cliPath) {
         return undefined;
     }
@@ -405,10 +394,8 @@ export interface DevTunnelHostProcess {
 export type DevTunnelHostSpawner = (cliPath: string, tunnelId: string) => DevTunnelHostProcess;
 
 /**
- * Kill a child and its whole process tree. On Windows the only supported host
- * platform this shells `taskkill /T /F` (the equivalent of `Stop-ProcessTree`'s
- * CIM walk); elsewhere it falls back to `SIGKILL` so tests off Windows still reap
- * the fake.
+ * Kill a child and, on Windows, its whole process tree (`taskkill /T /F`).
+ * Elsewhere it sends `SIGKILL` to the child.
  */
 export function killProcessTree(
     target: { pid?: number; kill: (signal?: NodeJS.Signals) => void },
@@ -455,12 +442,12 @@ export function defaultDevTunnelHostSpawner(cliPath: string, tunnelId: string): 
     };
 }
 
-/** The reason an attempt was initiated — governs notification vs. modal UX (AC-04). */
+/** The reason an attempt was initiated; governs whether a failure notifies. */
 type AttemptTrigger = 'manual' | 'launch' | 'reconnect' | 'restart';
 
 /** Injectable seams for {@link DevTunnelHostManager}. */
 export interface DevTunnelHostManagerDeps {
-    /** AC-02 gate: reconcile the HTTP binding and return `{ ok, port }`. */
+    /** Reconcile the HTTP binding and return `{ ok, port }`. */
     ensureBinding?: (opts: { tunnelId: string; port: number }) => Promise<DevTunnelConfigureResult>;
     /** Resolve the `devtunnel` executable used to host. */
     resolveCliPath?: () => string | undefined;
@@ -468,7 +455,7 @@ export interface DevTunnelHostManagerDeps {
     spawn?: DevTunnelHostSpawner;
     /** Fired on every observable state transition (menu/status wiring). */
     onStateChange?: (state: DevTunnelHostState) => void;
-    /** Fired once per auto-failure episode (single Windows notification, AC-04). */
+    /** Fired once per automatic-failure episode (one notification, not one per retry). */
     onFailureNotification?: (error: DevTunnelHostErrorInfo) => void;
     /** Override the URL-readiness timeout (else `resolveUrlTimeoutMs(env)`). */
     urlTimeoutMs?: number;
@@ -486,7 +473,7 @@ export interface DevTunnelHostManagerDeps {
     env?: NodeJS.ProcessEnv;
     setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
     clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
-    /** Bounded diagnostic sink (defaults to the desktop process stderr). */
+    /** Bounded diagnostic sink (defaults to process stderr). */
     log?: (message: string) => void;
 }
 
@@ -505,7 +492,7 @@ function statesEqual(a: DevTunnelHostState, b: DevTunnelHostState): boolean {
 /**
  * Owns the single managed `devtunnel host` child and its state machine. All
  * transitions funnel through the `_phase` guard so a duplicate host process can
- * never exist; the manager never references the CoC server, so stopping/quitting
+ * never exist; the manager never references the exposed server, so stopping/quitting
  * cannot terminate an attached server.
  */
 export class DevTunnelHostManager {
@@ -568,7 +555,7 @@ export class DevTunnelHostManager {
     }
 
     /**
-     * Start (or replace) the managed tunnel for `tunnelId` on the active CoC
+     * Start (or replace) the managed tunnel for `tunnelId` on the configured
      * `port`. `trigger: 'launch'` marks an app-initiated auto-start (failure →
      * one notification); the default `'manual'` marks a user Start (failure → the
      * caller shows a modal from the returned state). A fresh Start ends any prior
@@ -602,7 +589,7 @@ export class DevTunnelHostManager {
 
     /**
      * Saving a different tunnel ID while enabled stops the old host and starts the
-     * newly configured tunnel (AC-01). When disabled it just records the new id.
+     * newly configured tunnel . When disabled it just records the new id.
      */
     async reconfigure(params: { tunnelId: string; port?: number }): Promise<DevTunnelHostState> {
         const wasRunning = this._desired === 'running';
@@ -627,7 +614,7 @@ export class DevTunnelHostManager {
     /**
      * Stop the managed tunnel and persist the intent to stay off: cancel timers,
      * end any reconnect episode, and terminate/reap the whole host process tree.
-     * The CoC server is never touched (the manager holds no server reference).
+     * The exposed server is never touched (the manager holds no server reference).
      */
     async stop(): Promise<DevTunnelHostState> {
         this._desired = 'stopped';
@@ -644,7 +631,7 @@ export class DevTunnelHostManager {
     /**
      * Quit cleanup: identical teardown to {@link stop} but the caller does not
      * persist `enabled: false`, so the next launch can auto-start. Cancels timers
-     * and reaps the host process tree; never touches the CoC server.
+     * and reaps the host process tree; never touches the exposed server.
      */
     dispose(): void {
         this._desired = 'stopped';
@@ -675,7 +662,7 @@ export class DevTunnelHostManager {
         this._attemptTrigger = trigger;
         this._emitStarting();
 
-        // 1) Reconcile the HTTP binding (AC-02). A failed/ambiguous binding never
+        // 1) Reconcile the HTTP binding . A failed/ambiguous binding never
         //    starts `devtunnel host`.
         const binding = await this._ensureBinding({ tunnelId: this._tunnelId, port: this._port });
         if (this._desired === 'stopped') {
@@ -864,7 +851,7 @@ export class DevTunnelHostManager {
     }
 
     /**
-     * Tear the aged host down and re-host from scratch — including the AC-02
+     * Tear the aged host down and re-host from scratch — including the
      * binding reconcile, so a drifted port binding self-heals. Silent by design:
      * the observable sequence is `online → starting → online`. If we are no
      * longer Online the reconnect-backoff path already owns the situation, so we
@@ -1025,7 +1012,7 @@ export class DevTunnelHostManager {
     }
 }
 
-/** Convenience factory mirroring the other desktop modules' construction style. */
+/** Convenience factory for {@link DevTunnelHostManager}. */
 export function createDevTunnelHostManager(deps: DevTunnelHostManagerDeps = {}): DevTunnelHostManager {
     return new DevTunnelHostManager(deps);
 }

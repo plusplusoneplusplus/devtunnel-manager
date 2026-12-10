@@ -1,43 +1,38 @@
 /**
- * DevTunnel CLI host-side configuration (AC-02).
+ * Tunnel and port setup through the `devtunnel` CLI.
  *
- * Ports the host-side algorithm of `scripts/config-devtunnel.ps1` to an
- * Electron-free TypeScript module so Vitest can exercise it under plain Node.
- * Given the active CoC server port and the configured tunnel ID it:
+ * Given a tunnel ID and a local port it:
  *
- *   1. Resolves `devtunnel.exe` from PATH, then falls back to
- *      `~/.coc/bin/devtunnel.exe` (never installing it).
- *   2. Creates or reuses the configured tunnel ID (private/authenticated — the
- *      DevTunnel default; no anonymous access command is ever issued).
- *   3. Ensures exactly one HTTP port binding targets the active CoC port:
- *        - no HTTP port  → create one on the active port,
- *        - matching port → reuse it as-is,
- *        - one stale port → delete it and bind the active port,
- *        - many HTTP ports → fail without guessing or deleting any of them.
- *      Unrelated non-HTTP ports are preserved because only the single HTTP
- *      binding is ever touched.
+ *   1. Resolves the `devtunnel` executable from PATH, then from any extra
+ *      directories the caller supplies (it never installs the CLI).
+ *   2. Creates or reuses the tunnel (private/authenticated, the Dev Tunnels
+ *      default; no anonymous access command is ever issued).
+ *   3. Ensures exactly one HTTP port binding targets the requested port:
+ *        - no HTTP port  -> create one,
+ *        - matching port -> reuse it as-is,
+ *        - one stale port -> delete it and bind the requested port,
+ *        - many HTTP ports -> fail without guessing or deleting any of them.
+ *      Non-HTTP ports are left alone.
  *
  * Every failure is normalized to a {@link DevTunnelErrorCategory} plus a concise,
- * secret-free `message`, so a failed or ambiguous binding can be surfaced (AC-04)
- * and the caller (AC-03) can refuse to start `devtunnel host`. All process
- * execution flows through the injectable {@link DevTunnelCliRunner} so tests never
- * spawn a real CLI. This module imports nothing from `electron`.
+ * secret-free `message`, so callers can refuse to start `devtunnel host` on a
+ * failed or ambiguous binding. All process execution flows through the
+ * injectable {@link DevTunnelCliRunner} so tests never spawn a real CLI.
  */
 
 import { execFile } from 'child_process';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 
-/** The Windows CLI executable name — the only supported platform for hosting. */
+/** The CLI executable name on Windows. */
 export const DEVTUNNEL_EXE_WIN = 'devtunnel.exe';
-/** The POSIX CLI name — used only so the resolver stays testable off Windows. */
+/** The CLI executable name on macOS and Linux. */
 export const DEVTUNNEL_EXE_POSIX = 'devtunnel';
 
 /**
- * The normalized DevTunnel failure taxonomy shared across AC-02/03/04. AC-02
- * produces the first five; AC-03 adds `url-timeout` and `unexpected-exit`;
- * the liveness probe adds `host-disconnected`.
+ * The normalized failure categories. Setup produces the first five; hosting
+ * adds `url-timeout` and `unexpected-exit`; the liveness probe adds
+ * `host-disconnected`.
  */
 export type DevTunnelErrorCategory =
     | 'cli-missing'
@@ -67,8 +62,7 @@ export type DevTunnelConfigureResult =
     | { ok: true; port: number }
     | { ok: false; category: DevTunnelErrorCategory; message: string; detail?: string };
 
-// Output signatures ported from `scripts/devtunnel-utils.ps1` + the forge
-// connector. `not-owned` is checked before `unauthenticated` because
+// Known `devtunnel` CLI error output. `not-owned` is checked before `unauthenticated` because
 // "unauthorized tunnel access" also trips the broader auth regex.
 const NOT_OWNED_RE = /(?:tunnel not found|request not permitted|unauthorized tunnel access)/i;
 const AUTH_RE = /(?:not logged in|not authenticated|login required|log in|\blogin\b|unauthenticated|unauthorized|\b401\b|forbidden)/i;
@@ -86,21 +80,20 @@ function exeName(platform: NodeJS.Platform): string {
 /** Injectable seams for {@link resolveDevTunnelCliPath}. */
 export interface ResolveDevTunnelCliDeps {
     env?: NodeJS.ProcessEnv;
-    homeDir?: string;
+    /** Directories to search after PATH, in order (e.g. an app's private bin dir). */
+    extraDirs?: string[];
     platform?: NodeJS.Platform;
     fileExists?: (filePath: string) => boolean;
 }
 
 /**
- * Resolve the `devtunnel` executable: first every directory on `PATH`, then the
- * `~/.coc/bin/devtunnel.exe` fallback. Returns the absolute path, or `undefined`
- * when the CLI is not installed (surfaced by callers as `cli-missing`). Desktop
- * never installs the CLI.
+ * Resolve the `devtunnel` executable: first every directory on `PATH`, then
+ * `extraDirs`. Returns the absolute path, or `undefined` when the CLI is not
+ * installed (surfaced by callers as `cli-missing`). Never installs the CLI.
  */
 export function resolveDevTunnelCliPath(deps: ResolveDevTunnelCliDeps = {}): string | undefined {
     const platform = deps.platform ?? process.platform;
     const env = deps.env ?? process.env;
-    const homeDir = deps.homeDir ?? os.homedir();
     const fileExists = deps.fileExists ?? defaultFileExists;
     const name = exeName(platform);
 
@@ -117,8 +110,13 @@ export function resolveDevTunnelCliPath(deps: ResolveDevTunnelCliDeps = {}): str
         }
     }
 
-    const fallback = path.join(homeDir, '.coc', 'bin', name);
-    return fileExists(fallback) ? fallback : undefined;
+    for (const dir of deps.extraDirs ?? []) {
+        const candidate = path.join(dir, name);
+        if (fileExists(candidate)) {
+            return candidate;
+        }
+    }
+    return undefined;
 }
 
 function defaultFileExists(filePath: string): boolean {
@@ -132,7 +130,7 @@ function defaultFileExists(filePath: string): boolean {
 /**
  * Default runner: run the CLI and resolve with its exit code and output, never
  * rejecting — a non-zero exit or a spawn failure both come back as data so the
- * classifier can treat them uniformly (mirrors PowerShell's `Invoke-DevTunnelCli`).
+ * classifier can treat them uniformly.
  */
 export function defaultDevTunnelCliRunner(cliPath: string, args: string[]): Promise<DevTunnelCliResult> {
     return new Promise((resolve) => {
@@ -225,8 +223,7 @@ function parseTextPortRows(output: string): DevTunnelPortRow[] {
 /**
  * Parse the unique HTTP port numbers from `devtunnel port list` output (JSON or
  * table). Only the exact `http` protocol counts as an HTTP binding — `https`,
- * `tcp`, and `ssh` are unrelated ports we never manage — matching the host-side
- * PowerShell and forge parsers.
+ * `tcp`, and `ssh` are unrelated ports we never manage.
  */
 export function parseDevTunnelHttpPorts(output: string): number[] {
     const rows = parseJsonPortRows(output) ?? parseTextPortRows(output);
@@ -245,11 +242,11 @@ function boundedDetail(text: string): string {
     return trimmed.length > MAX_DETAIL_CHARS ? `${trimmed.slice(0, MAX_DETAIL_CHARS)}…` : trimmed;
 }
 
-/** Concise, secret-free default guidance per category (AC-04 may refine). */
+/** Concise, secret-free default guidance per category. */
 export function defaultDevTunnelMessage(category: DevTunnelErrorCategory): string {
     switch (category) {
         case 'cli-missing':
-            return 'The devtunnel CLI was not found on PATH or in ~/.coc/bin. Install it, then retry.';
+            return 'The devtunnel CLI was not found on PATH. Install it, then retry.';
         case 'unauthenticated':
             return 'The devtunnel CLI is not signed in. Run "devtunnel user login", then retry.';
         case 'not-owned':
@@ -257,7 +254,7 @@ export function defaultDevTunnelMessage(category: DevTunnelErrorCategory): strin
         case 'multiple-http-ports':
             return 'This tunnel has multiple HTTP ports. Remove the extra ports or recreate the tunnel, then retry.';
         case 'reconcile-failed':
-            return 'Configuring the dev tunnel failed. See the desktop log for details, then retry.';
+            return 'Configuring the dev tunnel failed. See the log for details, then retry.';
         case 'url-timeout':
             return 'Timed out waiting for the tunnel public URL.';
         case 'unexpected-exit':
@@ -301,9 +298,9 @@ function fail(
 
 /** Options for {@link configureDevTunnel}. */
 export interface ConfigureDevTunnelOptions {
-    /** The configured, validated tunnel ID (from the AC-01 preference store). */
+    /** The tunnel ID to create or reuse. */
     tunnelId: string;
-    /** The active CoC server port that the single HTTP binding must target. */
+    /** The local port that the single HTTP binding must target. */
     port: number;
     /** The resolved `devtunnel` executable path. */
     cliPath: string;
@@ -311,9 +308,8 @@ export interface ConfigureDevTunnelOptions {
 }
 
 /**
- * Create-or-reuse the tunnel and reconcile exactly one HTTP binding onto the
- * active CoC port. Behaves identically whether Desktop started the embedded CoC
- * server or attached to an external `coc serve` — it only depends on the port.
+ * Create-or-reuse the tunnel and reconcile exactly one HTTP binding onto
+ * `port`.
  */
 export async function configureDevTunnel(options: ConfigureDevTunnelOptions): Promise<DevTunnelConfigureResult> {
     const run = options.runner ?? defaultDevTunnelCliRunner;
@@ -367,7 +363,7 @@ export async function configureDevTunnel(options: ConfigureDevTunnelOptions): Pr
         }
     }
 
-    // 5) No HTTP binding (or a just-deleted stale one) → bind the active CoC port.
+    // 5) No HTTP binding (or a just-deleted stale one) → bind the requested port.
     const bound = await run(cliPath, ['port', 'create', tunnelId, '-p', String(port), '--protocol', 'http']);
     const bindErr = classifyResult(bound);
     if (bindErr) {
@@ -423,8 +419,8 @@ export async function readDevTunnelHttpPort(
 
 /**
  * Resolve the CLI then reconcile the HTTP binding, folding a missing CLI into the
- * same result contract. This is the single entry point AC-03 gates on: it must
- * only start `devtunnel host` when the result is `{ ok: true }`.
+ * same result contract. Start `devtunnel host` only when the result is
+ * `{ ok: true }`.
  */
 export async function ensureDevTunnelHttpBinding(options: EnsureDevTunnelOptions): Promise<DevTunnelConfigureResult> {
     const cliPath = options.cliPath ?? resolveDevTunnelCliPath(options.resolve);

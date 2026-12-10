@@ -11,8 +11,8 @@
 import { describe, it, expect } from 'vitest';
 import * as path from 'path';
 import {
-    DESKTOP_DEVTUNNEL_FILENAME,
-    DESKTOP_DEVTUNNEL_VERSION,
+    DEVTUNNEL_CONFIG_FILENAME,
+    DEVTUNNEL_CONFIG_VERSION,
     DevTunnelConfigError,
     DevTunnelConfigStore,
     defaultDevTunnelConfig,
@@ -25,8 +25,8 @@ import {
     writeDevTunnelConfig,
 } from '../src/config';
 
-const DATA_DIR = '/home/user/.coc';
-const CONFIG_PATH = path.join(DATA_DIR, DESKTOP_DEVTUNNEL_FILENAME);
+const DATA_DIR = '/home/user/.myapp';
+const CONFIG_PATH = path.join(DATA_DIR, DEVTUNNEL_CONFIG_FILENAME);
 
 /**
  * A minimal in-memory filesystem exposing the {@link DevTunnelConfigStore} seams.
@@ -68,71 +68,71 @@ function memStore(seed: Record<string, string> = {}): {
 }
 
 describe('defaultTunnelId', () => {
-    it('appends -coc to a lowercased computer name', () => {
-        expect(defaultTunnelId('MYBOX')).toBe('mybox-coc');
+    it('appends -devtunnel to a lowercased computer name', () => {
+        expect(defaultTunnelId('MYBOX')).toBe('mybox-devtunnel');
     });
 
     it('drops any DNS domain, keeping the leading host label', () => {
-        expect(defaultTunnelId('MyBox.corp.example.com')).toBe('mybox-coc');
+        expect(defaultTunnelId('MyBox.corp.example.com')).toBe('mybox-devtunnel');
     });
 
     it('replaces characters a DevTunnel ID disallows with hyphens', () => {
-        expect(defaultTunnelId('My_Box 01')).toBe('my-box-01-coc');
+        expect(defaultTunnelId('My_Box 01')).toBe('my-box-01-devtunnel');
     });
 
-    it('falls back to "desktop-coc" when the name reduces to nothing', () => {
-        expect(defaultTunnelId('')).toBe('desktop-coc');
-        expect(defaultTunnelId('...')).toBe('desktop-coc');
+    it('falls back to "host-devtunnel" when the name reduces to nothing', () => {
+        expect(defaultTunnelId('')).toBe('host-devtunnel');
+        expect(defaultTunnelId('...')).toBe('host-devtunnel');
     });
 
     it('derives a non-empty default from the real hostname when none is given', () => {
-        expect(defaultTunnelId()).toMatch(/-coc$/);
+        expect(defaultTunnelId()).toMatch(/-devtunnel$/);
     });
 
-    it('uses the provided suffix instead of coc', () => {
-        expect(defaultTunnelId('MYBOX', 'coccontainer')).toBe('mybox-coccontainer');
+    it('uses the provided suffix instead of devtunnel', () => {
+        expect(defaultTunnelId('MYBOX', 'otherapp')).toBe('mybox-otherapp');
     });
 
-    it('falls back to "coc" suffix when suffix reduces to nothing', () => {
-        expect(defaultTunnelId('MYBOX', '')).toBe('mybox-coc');
-        expect(defaultTunnelId('MYBOX', '---')).toBe('mybox-coc');
+    it('falls back to "devtunnel" suffix when suffix reduces to nothing', () => {
+        expect(defaultTunnelId('MYBOX', '')).toBe('mybox-devtunnel');
+        expect(defaultTunnelId('MYBOX', '---')).toBe('mybox-devtunnel');
     });
 
     it('sanitizes the suffix the same way it sanitizes the computer name', () => {
         expect(defaultTunnelId('box', 'My_Suffix 01')).toBe('box-my-suffix-01');
     });
 
-    it('produces distinct defaults for coc and coccontainer on the same machine', () => {
-        const cocId = defaultTunnelId('MYBOX', 'coc');
-        const containerId = defaultTunnelId('MYBOX', 'coccontainer');
-        expect(cocId).toBe('mybox-coc');
-        expect(containerId).toBe('mybox-coccontainer');
-        expect(cocId).not.toBe(containerId);
+    it('produces distinct defaults for two apps on the same machine', () => {
+        const firstId = defaultTunnelId('MYBOX', 'firstapp');
+        const otherId = defaultTunnelId('MYBOX', 'otherapp');
+        expect(firstId).toBe('mybox-firstapp');
+        expect(otherId).toBe('mybox-otherapp');
+        expect(firstId).not.toBe(otherId);
     });
 });
 
 describe('defaultDevTunnelConfig', () => {
     it('is feature-off with the default tunnel ID and current version', () => {
         expect(defaultDevTunnelConfig('MyBox')).toEqual({
-            tunnelId: 'mybox-coc',
+            tunnelId: 'mybox-devtunnel',
             enabled: false,
-            version: DESKTOP_DEVTUNNEL_VERSION,
+            version: DEVTUNNEL_CONFIG_VERSION,
         });
     });
 
     it('uses the provided suffix for the default tunnel ID', () => {
-        expect(defaultDevTunnelConfig('MyBox', 'coccontainer')).toEqual({
-            tunnelId: 'mybox-coccontainer',
+        expect(defaultDevTunnelConfig('MyBox', 'otherapp')).toEqual({
+            tunnelId: 'mybox-otherapp',
             enabled: false,
-            version: DESKTOP_DEVTUNNEL_VERSION,
+            version: DEVTUNNEL_CONFIG_VERSION,
         });
     });
 });
 
 describe('parseDevTunnelConfig', () => {
     it('accepts and trims a valid config', () => {
-        expect(parseDevTunnelConfig({ tunnelId: '  box-coc ', enabled: true, version: 1 })).toEqual({
-            tunnelId: 'box-coc',
+        expect(parseDevTunnelConfig({ tunnelId: '  my-box ', enabled: true, version: 1 })).toEqual({
+            tunnelId: 'my-box',
             enabled: true,
             version: 1,
         });
@@ -144,11 +144,11 @@ describe('parseDevTunnelConfig', () => {
         ['a missing tunnelId', { enabled: false, version: 1 }],
         ['a blank tunnelId', { tunnelId: '   ', enabled: false, version: 1 }],
         ['a non-string tunnelId', { tunnelId: 5, enabled: false, version: 1 }],
-        ['a non-boolean enabled', { tunnelId: 'box-coc', enabled: 'yes', version: 1 }],
-        ['a missing enabled', { tunnelId: 'box-coc', version: 1 }],
-        ['a non-integer version', { tunnelId: 'box-coc', enabled: false, version: 1.5 }],
-        ['a zero version', { tunnelId: 'box-coc', enabled: false, version: 0 }],
-        ['a missing version', { tunnelId: 'box-coc', enabled: false }],
+        ['a non-boolean enabled', { tunnelId: 'my-box', enabled: 'yes', version: 1 }],
+        ['a missing enabled', { tunnelId: 'my-box', version: 1 }],
+        ['a non-integer version', { tunnelId: 'my-box', enabled: false, version: 1.5 }],
+        ['a zero version', { tunnelId: 'my-box', enabled: false, version: 0 }],
+        ['a missing version', { tunnelId: 'my-box', enabled: false }],
     ])('rejects %s with a DevTunnelConfigError', (_label, raw) => {
         expect(() => parseDevTunnelConfig(raw)).toThrow(DevTunnelConfigError);
     });
@@ -159,23 +159,23 @@ describe('readDevTunnelConfig', () => {
         const { store } = memStore();
         const cfg = readDevTunnelConfig(DATA_DIR, store);
         expect(cfg.enabled).toBe(false);
-        expect(cfg.version).toBe(DESKTOP_DEVTUNNEL_VERSION);
-        expect(cfg.tunnelId).toMatch(/-coc$/);
+        expect(cfg.version).toBe(DEVTUNNEL_CONFIG_VERSION);
+        expect(cfg.tunnelId).toMatch(/-devtunnel$/);
     });
 
     it('honours store.defaultSuffix on ENOENT', () => {
         const { store } = memStore();
-        const cfg = readDevTunnelConfig(DATA_DIR, { ...store, defaultSuffix: 'coccontainer' });
+        const cfg = readDevTunnelConfig(DATA_DIR, { ...store, defaultSuffix: 'otherapp' });
         expect(cfg.enabled).toBe(false);
-        expect(cfg.tunnelId).toMatch(/-coccontainer$/);
+        expect(cfg.tunnelId).toMatch(/-otherapp$/);
     });
 
     it('reads and validates a well-formed file', () => {
         const { store } = memStore({
-            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'box-coc', enabled: true, version: 1 }),
+            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'my-box', enabled: true, version: 1 }),
         });
         expect(readDevTunnelConfig(DATA_DIR, store)).toEqual({
-            tunnelId: 'box-coc',
+            tunnelId: 'my-box',
             enabled: true,
             version: 1,
         });
@@ -206,7 +206,7 @@ describe('writeDevTunnelConfig', () => {
         const { store, ops, files } = memStore();
         writeDevTunnelConfig(
             DATA_DIR,
-            { tunnelId: 'box-coc', enabled: true, version: 1 },
+            { tunnelId: 'my-box', enabled: true, version: 1 },
             store,
         );
         expect(ops).toEqual([
@@ -217,7 +217,7 @@ describe('writeDevTunnelConfig', () => {
         // The temp file is gone and the final file holds valid JSON.
         expect(files.has(`${CONFIG_PATH}.tmp`)).toBe(false);
         expect(JSON.parse(files.get(CONFIG_PATH) as string)).toEqual({
-            tunnelId: 'box-coc',
+            tunnelId: 'my-box',
             enabled: true,
             version: 1,
         });
@@ -235,10 +235,10 @@ describe('writeDevTunnelConfig', () => {
 describe('setDevTunnelPublicUrl — cached stable URL of the persistent tunnel', () => {
     it('persists the canonical URL while preserving the tunnel ID and enabled flag', () => {
         const { store } = memStore({
-            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'box-coc', enabled: true, version: 1 }),
+            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'my-box', enabled: true, version: 1 }),
         });
         expect(setDevTunnelPublicUrl(DATA_DIR, 'https://k0n84s8w.usw2.devtunnels.ms:4000/', store)).toEqual({
-            tunnelId: 'box-coc',
+            tunnelId: 'my-box',
             enabled: true,
             version: 1,
             publicUrl: 'https://k0n84s8w-4000.usw2.devtunnels.ms',
@@ -248,7 +248,7 @@ describe('setDevTunnelPublicUrl — cached stable URL of the persistent tunnel',
 
     it('rejects a non-devtunnels URL without touching the file', () => {
         const { store, files } = memStore({
-            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'box-coc', enabled: true, version: 1 }),
+            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'my-box', enabled: true, version: 1 }),
         });
         const before = files.get(CONFIG_PATH);
         for (const bad of ['', '   ', 'https://example.com', 'not a url', 'https://k0n84s8w-4000-inspect.usw2.devtunnels.ms']) {
@@ -260,19 +260,19 @@ describe('setDevTunnelPublicUrl — cached stable URL of the persistent tunnel',
     it('drops a malformed persisted URL (and the legacy cluster field) on read', () => {
         const { store } = memStore({
             [CONFIG_PATH]: JSON.stringify({
-                tunnelId: 'box-coc',
+                tunnelId: 'my-box',
                 enabled: true,
                 version: 1,
                 cluster: 'usw2',
                 publicUrl: 'https://example.com',
             }),
         });
-        expect(readDevTunnelConfig(DATA_DIR, store)).toEqual({ tunnelId: 'box-coc', enabled: true, version: 1 });
+        expect(readDevTunnelConfig(DATA_DIR, store)).toEqual({ tunnelId: 'my-box', enabled: true, version: 1 });
     });
 
     it('treats a non-string publicUrl as absent (parse stays lenient)', () => {
         expect(
-            parseDevTunnelConfig({ tunnelId: 'box-coc', enabled: false, version: 1, publicUrl: 7 }).publicUrl,
+            parseDevTunnelConfig({ tunnelId: 'my-box', enabled: false, version: 1, publicUrl: 7 }).publicUrl,
         ).toBeUndefined();
     });
 });
@@ -280,7 +280,7 @@ describe('setDevTunnelPublicUrl — cached stable URL of the persistent tunnel',
 describe('setDevTunnelEnabled / setDevTunnelId — Start/Stop/Configure transitions', () => {
     it('Start persists enabled:true and a relaunch reads it back (auto-start on)', () => {
         const { store } = memStore();
-        setDevTunnelId(DATA_DIR, 'box-coc', store); // Configure a tunnel first
+        setDevTunnelId(DATA_DIR, 'my-box', store); // Configure a tunnel first
         const started = setDevTunnelEnabled(DATA_DIR, true, store);
         expect(started.enabled).toBe(true);
         // Relaunch: a fresh read from the same backing store.
@@ -289,12 +289,12 @@ describe('setDevTunnelEnabled / setDevTunnelId — Start/Stop/Configure transiti
 
     it('Stop persists enabled:false and a relaunch keeps auto-start off', () => {
         const { store } = memStore({
-            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'box-coc', enabled: true, version: 1 }),
+            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'my-box', enabled: true, version: 1 }),
         });
         const stopped = setDevTunnelEnabled(DATA_DIR, false, store);
         expect(stopped.enabled).toBe(false);
         expect(readDevTunnelConfig(DATA_DIR, store)).toEqual({
-            tunnelId: 'box-coc',
+            tunnelId: 'my-box',
             enabled: false,
             version: 1,
         });
@@ -337,20 +337,20 @@ describe('setDevTunnelEnabled / setDevTunnelId — Start/Stop/Configure transiti
     it('Configure Save keeps the cached public URL when the ID is re-saved unchanged', () => {
         const { store } = memStore({
             [CONFIG_PATH]: JSON.stringify({
-                tunnelId: 'box-coc',
+                tunnelId: 'my-box',
                 enabled: true,
                 version: 1,
                 publicUrl: 'https://k0n84s8w-4000.usw2.devtunnels.ms',
             }),
         });
-        expect(setDevTunnelId(DATA_DIR, '  box-coc  ', store).publicUrl).toBe('https://k0n84s8w-4000.usw2.devtunnels.ms');
+        expect(setDevTunnelId(DATA_DIR, '  my-box  ', store).publicUrl).toBe('https://k0n84s8w-4000.usw2.devtunnels.ms');
     });
 
     it('recovers from a corrupt file by writing a fresh valid config on Start', () => {
         const { store, files } = memStore({ [CONFIG_PATH]: 'garbage' });
         const started = setDevTunnelEnabled(DATA_DIR, true, store);
         expect(started.enabled).toBe(true);
-        expect(started.tunnelId).toMatch(/-coc$/);
+        expect(started.tunnelId).toMatch(/-devtunnel$/);
         // The corrupt content has been replaced with a readable config.
         expect(readDevTunnelConfig(DATA_DIR, store)).toEqual(started);
         expect(files.has(`${CONFIG_PATH}.tmp`)).toBe(false);
@@ -358,10 +358,10 @@ describe('setDevTunnelEnabled / setDevTunnelId — Start/Stop/Configure transiti
 
     it('recovers from corrupt file with defaultSuffix and produces correct tunnel ID', () => {
         const { store, files } = memStore({ [CONFIG_PATH]: 'garbage' });
-        const storeWithSuffix = { ...store, defaultSuffix: 'coccontainer' };
+        const storeWithSuffix = { ...store, defaultSuffix: 'otherapp' };
         const started = setDevTunnelEnabled(DATA_DIR, true, storeWithSuffix);
         expect(started.enabled).toBe(true);
-        expect(started.tunnelId).toMatch(/-coccontainer$/);
+        expect(started.tunnelId).toMatch(/-otherapp$/);
         expect(readDevTunnelConfig(DATA_DIR, storeWithSuffix)).toEqual(started);
         expect(files.has(`${CONFIG_PATH}.tmp`)).toBe(false);
     });
