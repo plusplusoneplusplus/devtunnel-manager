@@ -1,0 +1,98 @@
+name: Publish
+# Publishes @plusplusoneplusplus/devtunnel-manager to npm. Trigger: push a tag
+# v<version> matching package.json on a commit already on main. CI validates
+# the tagged commit, then the exact Ubuntu archive is published through npm
+# trusted publishing (OIDC, with provenance) from the `npm` environment.
+# The Rust sidecar is released separately by sidecar-release.yml (sidecar-v*).
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, for example v0.1.0 or v0.2.0-beta.1
+        type: string
+        required: true
+      publish:
+        description: Publish to npm (requires the npm environment and npm authentication setup)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-devtunnel-manager
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.release.outputs.version }}
+      dist_tag: ${{ steps.release.outputs.dist_tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - id: release
+        run: node scripts/release.mjs preflight
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.preflight.outputs.sha }}
+
+  publish:
+    if: github.event_name == 'push' || inputs.publish
+    needs: [preflight, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install --global npm@11.19.1 --registry=https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-ubuntu-latest
+      - name: Recheck the release tag
+        run: node scripts/release.mjs preflight
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
+      - name: Verify archive and registry state
+        id: registry
+        run: node scripts/release.mjs check-registry
+        env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
+      - name: Publish the validated archive using npm trusted publishing
+        if: steps.registry.outputs.exists == 'false'
+        run: npm publish "$ARCHIVE" --ignore-scripts --access public --registry=https://registry.npmjs.org --tag "$DIST_TAG"
+        env:
+          ARCHIVE: ${{ steps.registry.outputs.filename }}
+          DIST_TAG: ${{ needs.preflight.outputs.dist_tag }}
+      - name: Verify published version, integrity, and dist-tag
+        run: node scripts/release.mjs verify-registry
+        env:
+          RELEASE_SHA: ${{ needs.preflight.outputs.sha }}

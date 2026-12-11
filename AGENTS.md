@@ -1,6 +1,6 @@
 # devtunnel-manager
 
-Standalone, Electron-free Microsoft Dev Tunnels host management for Node (`@plusplusoneplusplus/devtunnel`). See README.md for the public API. Keep it usable by any app: no app-specific wiring or UI here.
+Standalone, Electron-free Microsoft Dev Tunnels host management for Node (npm: `@plusplusoneplusplus/devtunnel-manager`). See README.md for the public API. Keep it usable by any app: no app-specific wiring or UI here.
 
 - Nothing app-specific: no app names, paths, env prefixes or defaults; apps pass theirs in as options.
 - No runtime dependencies and no Electron import. Node built-ins only.
@@ -10,7 +10,8 @@ Standalone, Electron-free Microsoft Dev Tunnels host management for Node (`@plus
 - `launch.ts`: the launch gate (`shouldAutoStartTunnel`) and non-blocking auto-start.
 - Every process, filesystem, clock, and env dependency is injectable, so tests run under plain Node. Keep it that way, and keep tests passing on Linux, macOS and Windows.
 - Ships CommonJS from `dist/` so an Electron main process can load it.
-- Workflow: `npm ci`, `npm run build`, `npm run test:run`.
+- Workflow: `npm ci`, `npm run build`, `npm run test:run`, `npm run test:release`.
+- Published to npm by `.github/workflows/publish.yml` on a `v<package.json version>` tag (trusted publishing, environment `npm`, no token). Only `dist/`, README, LICENSE ship; `scripts/check-package.mjs` enforces it. See README "Releasing".
 
 ## sidecar/ (Rust, standalone)
 
