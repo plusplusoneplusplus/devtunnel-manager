@@ -111,7 +111,7 @@ test('preflight resolves a real tag, checks main ancestry, and detects moved tag
 });
 
 test('publishing is gated by validation, uses the checked archive, and gives OIDC only to publishing', () => {
-    const workflow = readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8');
+    const workflow = readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const job = name => workflow.slice(workflow.indexOf(`\n  ${name}:`) + 1).split(/\n  [a-z]+:\n/)[0];
     assert.match(workflow, /^permissions:\n  contents: read$/m);
     assert.doesNotMatch(workflow, /^  pull_request:/m);
@@ -126,7 +126,7 @@ test('publishing is gated by validation, uses the checked archive, and gives OID
     assert.match(publish, /if: steps\.registry\.outputs\.exists == 'false'/);
     assert.doesNotMatch(workflow, /NODE_AUTH_TOKEN|NPM_TOKEN|secrets\./);
     for (const name of ['preflight', 'validate']) assert.doesNotMatch(job(name), /id-token/);
-    const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     assert(ci.indexOf('npm run check:package') < ci.indexOf('npm run pack:release'));
     assert(ci.includes('npm run test:release'));
 });
