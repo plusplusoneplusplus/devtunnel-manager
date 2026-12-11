@@ -17,18 +17,16 @@ Windows is the supported and tested host platform. The code also runs on macOS a
 
 ## Install
 
-The package (`@plusplusoneplusplus/devtunnel`) is not on npm yet. Add it from Git, or as a git submodule inside an npm workspace:
-
 ```sh
-npm install github:plusplusoneplusplus/devtunnel-manager
+npm install @plusplusoneplusplus/devtunnel-manager
 ```
 
-It ships CommonJS with type declarations in `dist/`, built by `npm run build`.
+The package ships prebuilt CommonJS with type declarations in `dist/`. Releases are published from this repository's CI with npm provenance. Until the first release is on npm, install from Git instead (`npm install github:plusplusoneplusplus/devtunnel-manager`) and build with `npm run build`.
 
 ## Quick start
 
 ```ts
-import { createDevTunnelHostManager } from '@plusplusoneplusplus/devtunnel';
+import { createDevTunnelHostManager } from '@plusplusoneplusplus/devtunnel-manager';
 
 const manager = createDevTunnelHostManager({
     onStateChange: (state) => {
@@ -90,7 +88,23 @@ npm run build
 npm run test:run
 ```
 
-CI runs the build and tests on Linux and Windows.
+CI runs the build and tests on Linux and Windows, then checks and packs the npm archive (`npm run test:release`, `npm run check:package`, `npm run pack:release`).
+
+## Releasing
+
+Versions follow semver; while the package is 0.x, a minor bump may break the API.
+
+1. Merge a PR that bumps `version` in `package.json` (and `package-lock.json`).
+2. Tag the merge commit on `main` with `v<version>` (for example `v0.3.0`, or `v0.3.0-beta.1` for the `next` dist-tag) and push the tag.
+3. `.github/workflows/publish.yml` checks the tag matches `package.json` and is on `main`, re-runs CI on that commit, and after approval in the `npm` environment publishes the exact Ubuntu archive with npm trusted publishing (OIDC). There is no npm token; provenance is generated automatically. Run the workflow by hand with an existing tag and `publish` left off to validate without publishing, or with `publish` on to retry. Versions already on npm are skipped only when their bytes match.
+
+The Rust `dtm` CLI is released separately with `sidecar-v*` tags (see below).
+
+### One-time setup
+
+- **First version.** npm can only trust a publisher for a package that exists, so `0.2.0` is published by hand: on a clean checkout of the release commit run `npm ci && npm run pack:release`, sign in with `npm login` (2FA), then `npm publish ./plusplusoneplusplus-devtunnel-manager-0.2.0.tgz --ignore-scripts --access public --tag latest`.
+- **Trusted publisher.** On npmjs.com, in the package's settings, add a GitHub Actions trusted publisher: owner `plusplusoneplusplus`, repository `devtunnel-manager`, workflow `publish.yml`, environment `npm`. A new trust configuration must be used for a publish within two days.
+- **Environment.** In this repository's settings, create the `npm` environment, ideally with a required reviewer and a `v*` tag rule.
 
 ## Rust sidecar
 

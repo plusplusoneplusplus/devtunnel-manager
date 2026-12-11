@@ -4,11 +4,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Release commit to validate (used by publish.yml)
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ inputs.ref == '' }}
 jobs:
   test:
     strategy:
@@ -20,16 +26,29 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24.x
-          cache: npm
+          cache: ${{ inputs.ref == '' && 'npm' || '' }}
       - run: npm ci
       - run: npm run build
       - run: npm run test:run
+      - run: npm run test:release
+      - run: npm run check:package
+      - run: npm run pack:release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.os }}
+          path: |
+            *.tgz
+            package-artifact.json
+          if-no-files-found: error
 
   sidecar:
+    # Release validation (publish.yml) covers only the npm package.
+    if: inputs.ref == ''
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
