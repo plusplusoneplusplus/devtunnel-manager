@@ -1,6 +1,6 @@
 [package]
 name = "devtunnel-sidecar"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Standalone Rust client for Microsoft Dev Tunnels: device-code sign-in and the tunnel management API"

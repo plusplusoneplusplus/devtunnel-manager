@@ -34,7 +34,12 @@ pub struct Credential {
 impl Credential {
     /// The `Authorization` header value the tunnel service expects.
     pub fn authorization_header(&self) -> String {
-        format!("{} {}", self.provider.auth_scheme(), self.access_token)
+        match self.provider {
+            Provider::Github => {
+                format!("github client_id={} {}", self.client_id, self.access_token)
+            }
+            Provider::Microsoft => format!("Bearer {}", self.access_token),
+        }
     }
 }
 
@@ -192,7 +197,10 @@ mod tests {
 
     #[test]
     fn authorization_header_uses_provider_scheme() {
-        assert_eq!(sample().authorization_header(), "github gho_secret");
+        assert_eq!(
+            sample().authorization_header(),
+            "github client_id=client gho_secret"
+        );
         let entra = Credential {
             provider: Provider::Microsoft,
             access_token: "eyJ".into(),

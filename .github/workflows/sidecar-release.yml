@@ -2,12 +2,12 @@ name: Sidecar release
 # Builds the `dtm` CLI (sidecar/) for each platform and attaches the archives
 # to a GitHub Release. Trigger: push a tag `sidecar-v<version>` matching
 # sidecar/Cargo.toml, or run it by hand with that tag.
-# A pull request that changes this file runs the builds without publishing.
+# Sidecar pull requests run the platform builds without publishing.
 on:
   push:
     tags: ['sidecar-v*']
   pull_request:
-    paths: ['.github/workflows/sidecar-release.yml']
+    paths: ['sidecar/**', '.github/workflows/sidecar-release.yml']
   workflow_dispatch:
     inputs:
       tag:
