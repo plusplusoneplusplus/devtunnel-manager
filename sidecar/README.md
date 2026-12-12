@@ -6,7 +6,7 @@ Sign-in, token storage and the management API are this crate's own code. Hosting
 
 ## Install
 
-**CLI:** download the archive for your platform from the repo's [Releases](https://github.com/plusplusoneplusplus/devtunnel-manager/releases) (tags `sidecar-v*`), unpack it, and put `dtm` on `PATH`. `SHA256SUMS.txt` has the checksums. The macOS binaries are not signed, so run `xattr -d com.apple.quarantine dtm` once.
+**CLI:** download the Windows x64 archive from the repo's [Releases](https://github.com/plusplusoneplusplus/devtunnel-manager/releases) (tags `sidecar-v*`), unpack it, and put `dtm` on `PATH`. `SHA256SUMS.txt` has the checksum. For Linux and macOS, build from source; current releases publish Windows x64 only.
 
 **SDK (Rust library):** add it as a git dependency at a release tag, without the CLI's dependencies:
 
@@ -17,7 +17,7 @@ devtunnel-sidecar = { git = "https://github.com/plusplusoneplusplus/devtunnel-ma
 
 The library is `devtunnel_sidecar`: `auth::DeviceCodeFlow` for sign-in, `store::CredentialStore`, `api::ManagementClient` for tunnels, ports and tokens, and `relay::host` / `relay::connect`. It is not on crates.io, because crates.io refuses crates with git dependencies and Microsoft's `tunnels` crate is only on GitHub.
 
-**Releasing:** bump `version` in `Cargo.toml`, merge, then push the tag `sidecar-v<version>`. The `Sidecar release` workflow builds Linux (x64, arm64), macOS (arm64, x64) and Windows (x64) and publishes the release.
+**Releasing:** bump `version` in `Cargo.toml`, merge, then push the tag `sidecar-v<version>`. The `Sidecar release` workflow builds Windows x64 and publishes the release. Node and Rust CI still run on both Linux and Windows.
 
 ## Build
 
