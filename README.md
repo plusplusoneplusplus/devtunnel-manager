@@ -51,8 +51,10 @@ The tunnel is never created with anonymous access, so visitors sign in with the 
 **Hosting.** `DevTunnelHostManager` runs one `devtunnel host` child at a time and moves through `off`, `starting`, `online` and `failed`. Once online it:
 
 - probes the service for a connected host (when you pass `probeHostConnections`, for example `probeDevTunnelHostConnections`) and treats repeated misses as a drop;
-- reconnects after an unexpected exit or a missed probe, with exponential backoff from 2 s up to 2 min and 20% jitter;
+- reconnects after an unexpected exit or a missed probe, with exponential backoff from 2 s up to 2 min and 20% jitter. While hosting is on, every failure keeps retrying, including a failed `start` or `retry`;
 - re-hosts every 6 hours, because long-running host sessions can go stale.
+
+Call `nudge(reason)` when the connection may have changed, for example on system resume or screen unlock: it probes right away when online, or retries now with a fresh backoff when failed. `devtunnel` management calls, the binding step and the liveness probe are time-boxed, so a hung call can't stall reconnects. Every state change is logged through `log`.
 
 `start`, `stop`, `retry` and `reconfigure({ tunnelId, port })` are serialized, so overlapping calls never spawn a second host. `onFailureNotification` fires once per failure episode rather than on every retry.
 
@@ -73,8 +75,9 @@ The tunnel is never created with anonymous access, so visitors sign in with the 
 | `DEVTUNNEL_MANAGER_URL_TIMEOUT_SEC` | 30 | Seconds to wait for the host to print its public URL |
 | `DEVTUNNEL_MANAGER_LIVENESS_INTERVAL_SEC` | 60 | Seconds between liveness probes |
 | `DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS` | 6 | Hours between periodic re-hosts |
+| `DEVTUNNEL_MANAGER_CLI_TIMEOUT_SEC` | 30 | Seconds before a `devtunnel` management call (`create`, `port list`, `show`) is killed |
 
-Each one can also be passed directly to `createDevTunnelHostManager` (`urlTimeoutMs`, `livenessIntervalMs`, `restartIntervalMs`), or you can pass your own `env` object.
+Each one can also be passed directly to `createDevTunnelHostManager` (`urlTimeoutMs`, `livenessIntervalMs`, `restartIntervalMs`, plus `probeTimeoutMs` and `bindingTimeoutMs`), or you can pass your own `env` object.
 
 ## Testing your integration
 
