@@ -11,10 +11,13 @@
  *      never exist.
  *   4. On an unexpected exit while enabled, reconnects with exponential backoff
  *      from 2 s, capped at 2 minutes, with ±20% jitter, resetting after a
- *      successful Online transition. A failed launch attempt retries on the same
- *      schedule, so a machine that boots offline recovers once the network is
- *      back. Retry cancels a pending backoff and tries now. Stop and dispose
- *      cancel timers and kill the host.
+ *      successful Online transition. While enabled, any failure (a failed
+ *      launch, re-host, or manual Start/Retry) retries on the same schedule, so
+ *      a machine that was offline recovers once the network is back. Retry and
+ *      {@link DevTunnelHostManager.nudge} (wake, unlock) cancel a pending
+ *      backoff and try now. The binding step and liveness probe are time-boxed
+ *      so a hung `devtunnel` call cannot stall the state machine, and every
+ *      transition is logged. Stop and dispose cancel timers and kill the host.
  *   5. While Online, re-hosts on a fixed interval (default 6 hours,
  *      `DEVTUNNEL_MANAGER_RESTART_INTERVAL_HOURS`). Host connections can go
  *      stale after long uptime (the child stays alive but stops serving). The
@@ -37,6 +40,7 @@ import {
     defaultDevTunnelMessage,
     ensureDevTunnelHttpBinding,
     defaultDevTunnelCliRunner,
+    resolveCliTimeoutMs,
     resolveDevTunnelCliPath,
     type ResolveDevTunnelCliDeps,
 } from './cli';
@@ -468,6 +472,10 @@ export interface DevTunnelHostManagerDeps {
     probeHostConnections?: (opts: { cliPath: string; tunnelId: string }) => Promise<number | undefined>;
     /** Override the liveness-probe interval (else `resolveLivenessIntervalMs(env)`). */
     livenessIntervalMs?: number;
+    /** Time box for one liveness probe (else `resolveCliTimeoutMs(env)`). */
+    probeTimeoutMs?: number;
+    /** Time box for the binding reconcile (else 4 × `resolveCliTimeoutMs(env)`). */
+    bindingTimeoutMs?: number;
     /** `[0, 1)` sampler for backoff jitter (defaults to `Math.random`). */
     random?: () => number;
     env?: NodeJS.ProcessEnv;
@@ -505,6 +513,8 @@ export class DevTunnelHostManager {
     private readonly _restartIntervalMs: number;
     private readonly _probeHostConnections?: NonNullable<DevTunnelHostManagerDeps['probeHostConnections']>;
     private readonly _livenessIntervalMs: number;
+    private readonly _probeTimeoutMs: number;
+    private readonly _bindingTimeoutMs: number;
     private readonly _random: () => number;
     private readonly _setTimer: (fn: () => void, ms: number) => Timer;
     private readonly _clearTimer: (timer: Timer) => void;
@@ -526,6 +536,9 @@ export class DevTunnelHostManager {
     private _restartTimer: Timer | undefined;
     private _livenessTimer: Timer | undefined;
     private _livenessMisses = 0;
+    private _probeInFlight = false;
+    /** Bumped whenever an in-flight attempt must be abandoned (stop/reconfigure/timeout). */
+    private _attemptSeq = 0;
     private _cliPath = '';
     private _settleResolve: ((state: DevTunnelHostState) => void) | undefined;
 
@@ -543,6 +556,8 @@ export class DevTunnelHostManager {
         this._restartIntervalMs = deps.restartIntervalMs ?? resolveRestartIntervalMs(deps.env);
         this._probeHostConnections = deps.probeHostConnections;
         this._livenessIntervalMs = deps.livenessIntervalMs ?? resolveLivenessIntervalMs(deps.env);
+        this._probeTimeoutMs = deps.probeTimeoutMs ?? resolveCliTimeoutMs(deps.env);
+        this._bindingTimeoutMs = deps.bindingTimeoutMs ?? 4 * resolveCliTimeoutMs(deps.env);
         this._random = deps.random ?? Math.random;
         this._setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
         this._clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t));
@@ -593,6 +608,7 @@ export class DevTunnelHostManager {
      */
     async reconfigure(params: { tunnelId: string; port?: number }): Promise<DevTunnelHostState> {
         const wasRunning = this._desired === 'running';
+        this._attemptSeq += 1;
         this._teardownChild();
         this._clearBackoffTimer();
         this._clearRestartTimer();
@@ -618,6 +634,7 @@ export class DevTunnelHostManager {
      */
     async stop(): Promise<DevTunnelHostState> {
         this._desired = 'stopped';
+        this._attemptSeq += 1;
         this._endEpisode();
         this._clearBackoffTimer();
         this._clearRestartTimer();
@@ -635,6 +652,7 @@ export class DevTunnelHostManager {
      */
     dispose(): void {
         this._desired = 'stopped';
+        this._attemptSeq += 1;
         this._endEpisode();
         this._clearBackoffTimer();
         this._clearRestartTimer();
@@ -642,6 +660,32 @@ export class DevTunnelHostManager {
         this._reconnectAttempts = 0;
         this._phase = 'idle';
         this._resolveSettle();
+    }
+
+    /**
+     * Something suggests the connection may have changed (wake from sleep,
+     * screen unlock). While enabled: when Online, probe liveness now; when
+     * failed or waiting on a backoff, attempt now with a fresh backoff. An
+     * attempt already in flight is left alone. Never notifies.
+     */
+    nudge(reason: string): void {
+        if (!this._wantsRunning()) {
+            return;
+        }
+        if (this._phase === 'online') {
+            this._log(`[devtunnel] ${reason}: checking the host connection now`);
+            this._clearLivenessTimer();
+            void this._onLivenessDue();
+            return;
+        }
+        if (this._phase !== 'idle') {
+            return;
+        }
+        this._log(`[devtunnel] ${reason}: reconnecting now`);
+        this._clearBackoffTimer();
+        this._episodeActive = true;
+        this._reconnectAttempts = 0;
+        void this._beginAttempt('reconnect');
     }
 
     // ── Internal state machine ──────────────────────────────────────────────
@@ -658,13 +702,28 @@ export class DevTunnelHostManager {
     }
 
     private async _attempt(trigger: AttemptTrigger): Promise<DevTunnelHostState> {
+        const seq = ++this._attemptSeq;
         this._phase = 'starting';
         this._attemptTrigger = trigger;
+        this._log(`[devtunnel] ${trigger} attempt for "${this._tunnelId}" on port ${this._port}`);
         this._emitStarting();
 
-        // 1) Reconcile the HTTP binding . A failed/ambiguous binding never
+        // 1) Reconcile the HTTP binding, time-boxed so a hung CLI call can never
+        //    leave the attempt stuck in Starting. A failed/ambiguous binding never
         //    starts `devtunnel host`.
-        const binding = await this._ensureBinding({ tunnelId: this._tunnelId, port: this._port });
+        const binding = await this._withTimeout<DevTunnelConfigureResult>(
+            this._ensureBinding({ tunnelId: this._tunnelId, port: this._port }),
+            this._bindingTimeoutMs,
+            {
+                ok: false,
+                category: 'reconcile-failed',
+                message: `Configuring the dev tunnel timed out after ${Math.round(this._bindingTimeoutMs / 1_000)}s.`,
+            },
+        );
+        if (seq !== this._attemptSeq) {
+            // Stop / reconfigure / a newer attempt took over while we waited.
+            return this.state;
+        }
         if (this._desired === 'stopped') {
             return this._abortToOff();
         }
@@ -748,6 +807,7 @@ export class DevTunnelHostManager {
             // Stale exit from a child we already detached/killed.
             return;
         }
+        this._log(`[devtunnel] host process exited (code=${code ?? 'null'} signal=${signal ?? 'null'})`);
         this._child = undefined;
         this._clearUrlTimer();
         this._clearRestartTimer();
@@ -794,10 +854,14 @@ export class DevTunnelHostManager {
             // backoff so a machine that launched offline recovers on its own.
             this._openEpisode(error);
             this._scheduleReconnect();
-        } else if (this._attemptTrigger !== 'manual') {
-            this._fireFailureNotification(error);
+        } else {
+            // Manual Start/Retry failure: the caller shows the error (modal) from
+            // the returned state, so no notification — but the tunnel is still
+            // enabled, so keep retrying quietly until it comes up or is stopped.
+            this._episodeActive = true;
+            this._reconnectAttempts = 0;
+            this._scheduleReconnect();
         }
-        // Manual one-shot failure → caller inspects the returned state (modal).
         this._resolveSettle();
         return result;
     }
@@ -829,6 +893,7 @@ export class DevTunnelHostManager {
         }
         const delay = computeBackoffMs(this._reconnectAttempts, this._random());
         this._reconnectAttempts += 1;
+        this._log(`[devtunnel] reconnect attempt ${this._reconnectAttempts} in ${Math.round(delay / 1_000)}s`);
         this._backoffTimer = this._setTimer(() => {
             this._backoffTimer = undefined;
             if (!this._wantsRunning()) {
@@ -885,14 +950,22 @@ export class DevTunnelHostManager {
      */
     private async _onLivenessDue(): Promise<void> {
         const child = this._child;
-        if (!child || this._phase !== 'online' || !this._probeHostConnections) {
+        if (!child || this._phase !== 'online' || !this._probeHostConnections || this._probeInFlight) {
             return;
         }
         let hosts: number | undefined;
+        this._probeInFlight = true;
         try {
-            hosts = await this._probeHostConnections({ cliPath: this._cliPath, tunnelId: this._tunnelId });
+            // Time-boxed: a hung probe counts as unknown instead of ending the checks.
+            hosts = await this._withTimeout(
+                this._probeHostConnections({ cliPath: this._cliPath, tunnelId: this._tunnelId }),
+                this._probeTimeoutMs,
+                undefined,
+            );
         } catch {
             hosts = undefined;
+        } finally {
+            this._probeInFlight = false;
         }
         // The world may have moved on while the probe ran (stop, exit, restart).
         if (child !== this._child || this._phase !== 'online' || !this._wantsRunning()) {
@@ -915,6 +988,36 @@ export class DevTunnelHostManager {
         this._beginEpisodeReconnect({
             category: 'host-disconnected',
             message: defaultDevTunnelMessage('host-disconnected'),
+        });
+    }
+
+    /** Resolve with `promise`, or with `fallback` once `ms` elapses first. */
+    private _withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            let done = false;
+            const timer = this._setTimer(() => {
+                if (!done) {
+                    done = true;
+                    this._log(`[devtunnel] devtunnel call timed out after ${Math.round(ms / 1_000)}s`);
+                    resolve(fallback);
+                }
+            }, ms);
+            promise.then(
+                (value) => {
+                    if (!done) {
+                        done = true;
+                        this._clearTimer(timer);
+                        resolve(value);
+                    }
+                },
+                (err) => {
+                    if (!done) {
+                        done = true;
+                        this._clearTimer(timer);
+                        reject(err);
+                    }
+                },
+            );
         });
     }
 
@@ -1004,6 +1107,11 @@ export class DevTunnelHostManager {
             return;
         }
         this._state = normalized;
+        this._log(
+            `[devtunnel] state: ${normalized.status}` +
+            (normalized.publicUrl ? ` ${normalized.publicUrl}` : '') +
+            (normalized.error ? ` (${normalized.error.category}: ${normalized.error.message})` : ''),
+        );
         try {
             this._onStateChange?.(this.state);
         } catch (err) {
