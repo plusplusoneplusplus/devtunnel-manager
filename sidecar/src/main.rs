@@ -90,8 +90,8 @@ struct LoginArgs {
     /// Identity provider.
     #[arg(long, value_enum, default_value = "github")]
     provider: Provider,
-    /// OAuth client ID of your registered app. Defaults to
-    /// DTM_GITHUB_CLIENT_ID or DTM_ENTRA_CLIENT_ID.
+    /// OAuth client ID override (also DTM_GITHUB_CLIENT_ID / DTM_ENTRA_CLIENT_ID).
+    /// GitHub defaults to the Dev Tunnels service app; Microsoft requires an ID.
     #[arg(long)]
     client_id: Option<String>,
 }
@@ -192,16 +192,10 @@ async fn run(cli: Cli) -> Result<()> {
 }
 
 async fn login(store: &CredentialStore, args: LoginArgs, json_output: bool) -> Result<()> {
-    let client_id = args
-        .client_id
-        .or_else(|| std::env::var(args.provider.client_id_env()).ok())
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            Error::Invalid(format!(
-                "no OAuth client ID: pass --client-id or set {}",
-                args.provider.client_id_env()
-            ))
-        })?;
+    let client_id = args.provider.resolve_client_id(
+        args.client_id,
+        std::env::var(args.provider.client_id_env()).ok(),
+    )?;
     let flow = DeviceCodeFlow::new(args.provider, client_id);
     let credential = flow
         .sign_in(|prompt| {

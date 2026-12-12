@@ -3,10 +3,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use devtunnel_sidecar::Error;
-use devtunnel_sidecar::auth::{DeviceCodeFlow, Endpoints, Provider};
+use devtunnel_sidecar::api::{Auth, ManagementClient};
+use devtunnel_sidecar::auth::{DEV_TUNNELS_GITHUB_CLIENT_ID, DeviceCodeFlow, Endpoints, Provider};
 use devtunnel_sidecar::store::Credential;
 use serde_json::json;
-use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::matchers::{body_string, body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 /// Returns the queued responses in order, repeating the last one.
@@ -78,7 +79,67 @@ async fn github_sign_in_polls_until_approved() {
     assert_eq!(cred.access_token, "gho_abc");
     assert_eq!(cred.client_id, "my-app");
     assert_eq!(cred.refresh_token, None);
-    assert_eq!(cred.authorization_header(), "github gho_abc");
+    assert_eq!(
+        cred.authorization_header(),
+        "github client_id=my-app gho_abc"
+    );
+}
+
+#[tokio::test]
+async fn service_github_login_uses_app_permissions_and_authenticates_management_requests() {
+    let server = MockServer::start().await;
+    let client_id = Provider::Github.resolve_client_id(None, None).unwrap();
+    Mock::given(method("POST"))
+        .and(path("/device"))
+        // GitHub Apps use app permissions; do not send OAuth scope parameters.
+        .and(body_string(format!(
+            "client_id={DEV_TUNNELS_GITHUB_CLIENT_ID}"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "device_code": "service-device", "user_code": "TEST-CODE",
+            "verification_uri": "https://example.test/device", "expires_in": 900
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains(format!(
+            "client_id={DEV_TUNNELS_GITHUB_CLIENT_ID}"
+        )))
+        .and(body_string_contains("device_code=service-device"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"access_token":"ghu_test"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let credential = DeviceCodeFlow::new(Provider::Github, client_id)
+        .with_endpoints(Endpoints {
+            device_code: format!("{}/device", server.uri()),
+            token: format!("{}/token", server.uri()),
+        })
+        .with_poll_interval(Duration::ZERO)
+        .sign_in(|_| {})
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = devtunnel_sidecar::store::CredentialStore::in_dir(dir.path());
+    store.save(&credential).unwrap();
+    let credential = store.load().unwrap().unwrap();
+    Mock::given(method("GET"))
+        .and(path("/tunnels"))
+        .and(header(
+            "authorization",
+            format!("github client_id={DEV_TUNNELS_GITHUB_CLIENT_ID} ghu_test"),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = ManagementClient::with_base(
+        server.uri().parse().unwrap(),
+        Auth::User(credential.authorization_header()),
+    );
+    assert!(client.list_tunnels().await.unwrap().is_empty());
 }
 
 #[tokio::test]

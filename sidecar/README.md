@@ -6,18 +6,18 @@ Sign-in, token storage and the management API are this crate's own code. Hosting
 
 ## Install
 
-**CLI:** download the archive for your platform from the repo's [Releases](https://github.com/plusplusoneplusplus/devtunnel-manager/releases) (tags `sidecar-v*`), unpack it, and put `dtm` on `PATH`. `SHA256SUMS.txt` has the checksums. The macOS binaries are not signed, so run `xattr -d com.apple.quarantine dtm` once.
+**CLI:** download the Windows x64 archive from the repo's [Releases](https://github.com/plusplusoneplusplus/devtunnel-manager/releases) (tags `sidecar-v*`), unpack it, and put `dtm` on `PATH`. `SHA256SUMS.txt` has the checksum. For Linux and macOS, build from source; current releases publish Windows x64 only.
 
 **SDK (Rust library):** add it as a git dependency at a release tag, without the CLI's dependencies:
 
 ```toml
 [dependencies]
-devtunnel-sidecar = { git = "https://github.com/plusplusoneplusplus/devtunnel-manager", tag = "sidecar-v0.1.0", default-features = false }
+devtunnel-sidecar = { git = "https://github.com/plusplusoneplusplus/devtunnel-manager", tag = "sidecar-v0.1.1", default-features = false }
 ```
 
 The library is `devtunnel_sidecar`: `auth::DeviceCodeFlow` for sign-in, `store::CredentialStore`, `api::ManagementClient` for tunnels, ports and tokens, and `relay::host` / `relay::connect`. It is not on crates.io, because crates.io refuses crates with git dependencies and Microsoft's `tunnels` crate is only on GitHub.
 
-**Releasing:** bump `version` in `Cargo.toml`, merge, then push the tag `sidecar-v<version>`. The `Sidecar release` workflow builds Linux (x64, arm64), macOS (arm64, x64) and Windows (x64) and publishes the release.
+**Releasing:** bump `version` in `Cargo.toml`, merge, then push the tag `sidecar-v<version>`. The `Sidecar release` workflow builds Windows x64 and publishes the release. Node and Rust CI still run on both Linux and Windows.
 
 ## Build
 
@@ -31,9 +31,9 @@ Rust 1.88 or newer. The relay's SSH layer needs OpenSSL, which is built from sou
 
 ## Sign in
 
-The service accepts a GitHub token (`Authorization: github …`) or a Microsoft Entra token (`Authorization: Bearer …`). `dtm` gets one with the OAuth device-code flow. It has **no built-in OAuth client ID**: register your own app and pass its ID. Reusing Microsoft's or another product's client ID would impersonate that product.
+The service accepts a GitHub token (`Authorization: github client_id=<id> <token>`) or a Microsoft Entra token (`Authorization: Bearer …`). `dtm` gets one with the OAuth device-code flow. GitHub login defaults to the service GitHub app that [Microsoft's Dev Tunnels SDK documents for client applications](https://github.com/microsoft/dev-tunnels/blob/c16eb5a16b55521eedb3fdbdee81e51d604ad076/rs/src/contracts/tunnel_service_properties.rs#L83): no app registration or client ID is needed for the default login. This is a separate sign-in from the Microsoft `devtunnel` CLI; it does not import its credentials or your Windows sign-in.
 
-- **GitHub:** create an OAuth app (Settings → Developer settings → OAuth Apps), and enable Device Flow. Then run `DTM_GITHUB_CLIENT_ID=<id> dtm login`.
+- **GitHub (default):** run `dtm login`, open the displayed URL, and approve the device code. In PowerShell, use `.\dtm.exe login` if the executable is in the current directory. For your own OAuth app, enable Device Flow and use `dtm login --client-id <id>` or `DTM_GITHUB_CLIENT_ID`. Precedence: command-line ID, nonempty environment ID, then the service app. The service GitHub app uses its registered permissions; custom OAuth apps request `read:user read:org`.
 - **Microsoft Entra:** register a public-client app with the Dev Tunnels API permission. Then run `DTM_ENTRA_CLIENT_ID=<id> dtm login --provider microsoft`. Whether the service accepts third-party Entra apps is still unverified.
 
 The credential is stored in `credentials.json`, which is owner-only on Unix. The file lives under `$DTM_HOME`, `%APPDATA%\devtunnel-sidecar`, `$XDG_CONFIG_HOME/devtunnel-sidecar` or `~/.config/devtunnel-sidecar`, checked in that order. An Entra token is refreshed automatically five minutes before it expires.
@@ -71,10 +71,10 @@ A loopback `--service-uri` (such as `http://localhost:8080`) also turns off the 
 
 ### Manual test against the real service
 
-You need a GitHub OAuth app with Device Flow enabled (see [Sign in](#sign-in)), and ideally a second machine for step 6.
+Use the built-in GitHub login (see [Sign in](#sign-in)), and ideally a second machine for step 6.
 
 1. `cargo build --release`, then put `target/release` on `PATH`.
-2. `DTM_GITHUB_CLIENT_ID=<id> dtm login` and approve the code at github.com/login/device. `dtm status` shows the account and provider.
+2. `dtm login` and approve the code at github.com/login/device. `dtm status` shows the account and provider.
 3. `dtm create dtm-test-<something>`, then `dtm port add dtm-test-<something> -p 8000 --protocol http`. `dtm list` and `dtm show` should both show it.
 4. Start something on port 8000, for example `python3 -m http.server 8000`. Then run `dtm --json host dtm-test-<something> -p 8000` and leave it running. Expect `connecting` and then `connected` with the public URL.
 5. Open the public URL in a browser signed in to the same GitHub account; you should see the directory listing. Without a browser: `curl -H "X-Tunnel-Authorization: tunnel $(dtm token dtm-test-<something>)" -H "X-Tunnel-Skip-AntiPhishing-Page: true" <url>`.

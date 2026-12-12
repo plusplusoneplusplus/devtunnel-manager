@@ -1,13 +1,13 @@
 name: Sidecar release
-# Builds the `dtm` CLI (sidecar/) for each platform and attaches the archives
+# Builds the Windows x64 `dtm` CLI (sidecar/) and attaches the archive
 # to a GitHub Release. Trigger: push a tag `sidecar-v<version>` matching
 # sidecar/Cargo.toml, or run it by hand with that tag.
-# A pull request that changes this file runs the builds without publishing.
+# Sidecar pull requests run the Windows release build without publishing.
 on:
   push:
     tags: ['sidecar-v*']
   pull_request:
-    paths: ['.github/workflows/sidecar-release.yml']
+    paths: ['sidecar/**', '.github/workflows/sidecar-release.yml']
   workflow_dispatch:
     inputs:
       tag:
@@ -26,10 +26,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
-          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 }
-          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -99,7 +95,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          notes="Prebuilt \`dtm\` binaries of the Rust Dev Tunnels sidecar (\`sidecar/\`). See sidecar/README.md for sign-in and the manual test steps. macOS: the binaries are not signed, so run \`xattr -d com.apple.quarantine dtm\` once after unpacking."
+          notes="Windows x64 \`dtm\` binary of the Rust Dev Tunnels sidecar (\`sidecar/\`). Run \`dtm login\` for GitHub device-code sign-in without registering an OAuth app. See sidecar/README.md for sign-in and the manual test steps."
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
