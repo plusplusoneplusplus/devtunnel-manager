@@ -4,16 +4,13 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use devtunnel_sidecar::api::{self, Auth, GetOptions, ManagementClient};
-use devtunnel_sidecar::auth::{DeviceCodeFlow, Provider, now_secs};
+use devtunnel_sidecar::auth::{Accounts, MicrosoftFlow, Provider, SignInPrompt, resolve_tenant};
 use devtunnel_sidecar::contracts::Tunnel;
 use devtunnel_sidecar::relay::{self, RelayEvent};
-use devtunnel_sidecar::store::{Credential, CredentialStore};
+use devtunnel_sidecar::store::SessionStore;
 use devtunnel_sidecar::tunnel_ref::TunnelRef;
 use devtunnel_sidecar::{Error, Result, jwt};
 use serde_json::json;
-
-/// Refresh a user token this many seconds before it expires.
-const REFRESH_MARGIN_SECS: u64 = 300;
 
 #[derive(Parser)]
 #[command(
@@ -36,7 +33,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Sign in with a device code.
+    /// Sign in with GitHub, Microsoft or the Azure CLI.
     Login(LoginArgs),
     /// Forget the stored credential.
     Logout,
@@ -90,10 +87,23 @@ struct LoginArgs {
     /// Identity provider.
     #[arg(long, value_enum, default_value = "github")]
     provider: Provider,
+    /// Shortcut for `--provider azure-cli`: use the account `az` is signed in to.
+    #[arg(long, conflicts_with_all = ["provider", "client_id", "tenant", "device", "open_with"])]
+    azure_cli: bool,
     /// OAuth client ID override (also DTM_GITHUB_CLIENT_ID / DTM_ENTRA_CLIENT_ID).
     /// GitHub defaults to the Dev Tunnels service app; Microsoft requires an ID.
     #[arg(long)]
     client_id: Option<String>,
+    /// Microsoft only: your tenant ID, or `consumers` for a personal Microsoft account.
+    #[arg(long, env = "DTM_ENTRA_TENANT_ID")]
+    tenant: Option<String>,
+    /// Microsoft only: sign in with a device code instead of a browser redirect.
+    #[arg(long)]
+    device: bool,
+    /// Microsoft browser sign-in: open the URL with this program (for example a
+    /// browser's path or name) instead of only printing it.
+    #[arg(long, value_name = "PROGRAM")]
+    open_with: Option<std::ffi::OsString>,
 }
 
 #[derive(Subcommand)]
@@ -152,12 +162,12 @@ fn error_kind(e: &Error) -> &'static str {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    let store = CredentialStore::default_location()?;
+    let accounts = Accounts::new(SessionStore::default_location()?);
     let json_output = cli.json;
     match cli.command {
-        Command::Login(args) => login(&store, args, json_output).await,
+        Command::Login(args) => login(&accounts, args, json_output).await,
         Command::Logout => {
-            let removed = store.clear()?;
+            let removed = accounts.sign_out().await?;
             print_out(json_output, json!({ "signedOut": removed }), || {
                 if removed {
                     "Signed out.".into()
@@ -168,75 +178,109 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Status => {
-            let cred = store.load()?;
-            let value = match &cred {
+            let session = accounts.session()?;
+            let value = match &session {
                 None => json!({ "signedIn": false }),
-                Some(c) => json!({
+                Some(s) => json!({
                     "signedIn": true,
-                    "provider": c.provider,
-                    "expiresAt": c.expires_at,
-                    "canRefresh": c.refresh_token.is_some(),
+                    "provider": s.provider,
+                    "tenantId": s.tenant_id,
+                    "accountId": s.account_id,
+                    "expiresAt": s.expires_at,
+                    "canRefresh": s.provider != Provider::Github,
                 }),
             };
-            print_out(json_output, value, || match &cred {
+            print_out(json_output, value, || match &session {
                 None => "Not signed in.".into(),
-                Some(c) => format!("Signed in with {:?}.", c.provider),
+                Some(s) => match (&s.tenant_id, &s.account_id) {
+                    (Some(t), Some(a)) => {
+                        format!("Signed in with {:?} (account {a}, tenant {t}).", s.provider)
+                    }
+                    _ => format!("Signed in with {:?}.", s.provider),
+                },
             });
             Ok(())
         }
         command => {
-            let client = signed_in_client(&store, cli.service_uri).await?;
+            let client = signed_in_client(&accounts, cli.service_uri)?;
             run_tunnel_command(&client, command, json_output).await
         }
     }
 }
 
-async fn login(store: &CredentialStore, args: LoginArgs, json_output: bool) -> Result<()> {
-    let client_id = args.provider.resolve_client_id(
-        args.client_id,
-        std::env::var(args.provider.client_id_env()).ok(),
-    )?;
-    let flow = DeviceCodeFlow::new(args.provider, client_id);
-    let credential = flow
-        .sign_in(|prompt| {
-            if json_output {
-                println!("{}", json!({ "event": "deviceCode", "prompt": prompt }));
-            } else {
-                eprintln!(
-                    "To sign in, open {} and enter the code {}",
-                    prompt.verification_uri, prompt.user_code
-                );
+async fn login(accounts: &Accounts, args: LoginArgs, json_output: bool) -> Result<()> {
+    let provider = if args.azure_cli {
+        Provider::AzureCli
+    } else {
+        args.provider
+    };
+    let open_with = args.open_with;
+    let show = move |prompt: &SignInPrompt| {
+        if json_output {
+            println!("{}", json!({ "event": "signInPrompt", "prompt": prompt }));
+        }
+        match prompt {
+            SignInPrompt::DeviceCode {
+                verification_uri,
+                user_code,
+                ..
+            } => {
+                if !json_output {
+                    eprintln!("To sign in, open {verification_uri} and enter the code {user_code}");
+                }
             }
-        })
-        .await?;
-    store.save(&credential)?;
+            SignInPrompt::Browser { url } => {
+                if !json_output {
+                    eprintln!("To sign in, open this URL in a browser:\n{url}");
+                }
+                if let Some(program) = &open_with
+                    && let Err(e) = std::process::Command::new(program).arg(url).spawn()
+                {
+                    eprintln!("could not start {}: {e}", program.to_string_lossy());
+                }
+            }
+        }
+    };
+    let session = match provider {
+        Provider::Github => {
+            let client_id = provider
+                .resolve_client_id(args.client_id, std::env::var(provider.client_id_env()).ok())?;
+            accounts
+                .sign_in_github(client_id, show, &tokio_util::sync::CancellationToken::new())
+                .await?
+        }
+        Provider::Microsoft => {
+            let client_id = provider
+                .resolve_client_id(args.client_id, std::env::var(provider.client_id_env()).ok())?;
+            let tenant = args.tenant.ok_or_else(|| {
+                Error::Invalid(
+                    "pass --tenant <tenant-id> (or `consumers` for a personal Microsoft account)"
+                        .into(),
+                )
+            })?;
+            let flow = if args.device {
+                MicrosoftFlow::DeviceCode
+            } else {
+                MicrosoftFlow::Browser
+            };
+            accounts
+                .sign_in_microsoft(client_id, resolve_tenant(&tenant)?, flow, show)
+                .await?
+        }
+        Provider::AzureCli => accounts.sign_in_azure_cli().await?,
+    };
     print_out(
         json_output,
-        json!({ "event": "signedIn", "provider": credential.provider }),
+        json!({ "event": "signedIn", "provider": session.provider, "accountId": session.account_id }),
         || "Signed in.".into(),
     );
     Ok(())
 }
 
-/// A management client for the stored user, refreshing an expiring Entra token first.
-async fn signed_in_client(
-    store: &CredentialStore,
-    base: Option<url::Url>,
-) -> Result<ManagementClient> {
-    let mut cred: Credential = store.load()?.ok_or(Error::NotSignedIn)?;
-    let expiring = cred
-        .expires_at
-        .is_some_and(|exp| exp <= now_secs() + REFRESH_MARGIN_SECS);
-    if expiring {
-        if cred.refresh_token.is_none() {
-            return Err(Error::NotSignedIn);
-        }
-        cred = DeviceCodeFlow::new(cred.provider, cred.client_id.clone())
-            .refresh(&cred)
-            .await?;
-        store.save(&cred)?;
-    }
-    let auth = Auth::User(cred.authorization_header());
+/// A management client for the stored user. Each request asks auth-sdk for a
+/// current token, so Microsoft tokens are refreshed as they near expiry.
+fn signed_in_client(accounts: &Accounts, base: Option<url::Url>) -> Result<ManagementClient> {
+    let auth = Auth::UserToken(std::sync::Arc::new(accounts.authenticator()?));
     Ok(match base {
         Some(base) => ManagementClient::with_base(base, auth),
         None => ManagementClient::new(auth),

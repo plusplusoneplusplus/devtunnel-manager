@@ -5,6 +5,8 @@
 //! Every request carries `api-version`. Authentication is a user token
 //! (`github …` / `Bearer …`) or a tunnel access token (`tunnel …`).
 
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -12,6 +14,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use crate::auth::UserToken;
 use crate::contracts::{
     ClusterRecommendationResponse, ProblemDetails, Tunnel, TunnelEndpoint,
     TunnelListByRegionResponse, TunnelPort, TunnelPortListResponse, scopes,
@@ -29,23 +32,39 @@ const CLUSTER_SOURCE_HEADER: &str = "X-Tunnel-Cluster-Source";
 const REQUEST_ID_HEADER: &str = "VsSaaS-Request-Id";
 
 /// How a request authenticates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Auth {
     /// No `Authorization` header.
     Anonymous,
     /// A full header value for a user, such as `github gho_…` or `Bearer eyJ…`.
     User(String),
+    /// A user whose header is fetched for every request, so long-running
+    /// hosts keep working as tokens are refreshed.
+    UserToken(Arc<dyn UserToken>),
     /// A tunnel access token, sent as `tunnel <token>`.
     Tunnel(String),
 }
 
+impl fmt::Debug for Auth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print secrets.
+        f.write_str(match self {
+            Auth::Anonymous => "Anonymous",
+            Auth::User(_) => "User(..)",
+            Auth::UserToken(_) => "UserToken(..)",
+            Auth::Tunnel(_) => "Tunnel(..)",
+        })
+    }
+}
+
 impl Auth {
-    fn header(&self) -> Option<String> {
-        match self {
+    async fn header(&self) -> Result<Option<String>> {
+        Ok(match self {
             Auth::Anonymous => None,
             Auth::User(value) => Some(value.clone()),
+            Auth::UserToken(source) => Some(source.authorization().await?),
             Auth::Tunnel(token) => Some(format!("tunnel {token}")),
-        }
+        })
     }
 }
 
@@ -110,12 +129,17 @@ impl ManagementClient {
         url
     }
 
-    fn request(&self, method: Method, url: Url, auth: Option<&Auth>) -> RequestBuilder {
+    async fn request(
+        &self,
+        method: Method,
+        url: Url,
+        auth: Option<&Auth>,
+    ) -> Result<RequestBuilder> {
         let mut req = self.http.request(method, url);
-        if let Some(value) = auth.unwrap_or(&self.auth).header() {
+        if let Some(value) = auth.unwrap_or(&self.auth).header().await? {
             req = req.header(reqwest::header::AUTHORIZATION, value);
         }
-        req
+        Ok(req)
     }
 
     async fn send<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T> {
@@ -147,8 +171,9 @@ impl ManagementClient {
             "/tunnels",
             &[("global", "true".into()), ("includePorts", "true".into())],
         );
-        let response: TunnelListByRegionResponse =
-            self.send(self.request(Method::GET, url, None)).await?;
+        let response: TunnelListByRegionResponse = self
+            .send(self.request(Method::GET, url, None).await?)
+            .await?;
         Ok(response
             .value
             .into_iter()
@@ -193,14 +218,15 @@ impl ManagementClient {
             query.push(("tokenScopes", options.token_scopes.join(",")));
         }
         let url = self.url(tunnel.cluster_id.as_deref(), &tunnel_path(tunnel), &query);
-        self.send(self.request(Method::GET, url, None)).await
+        self.send(self.request(Method::GET, url, None).await?).await
     }
 
     /// The service's recommended cluster for a new tunnel, if it gives one.
     pub async fn recommended_cluster(&self) -> Result<Option<String>> {
         let url = self.url(None, "/clusters/recommendations", &[]);
-        let response: ClusterRecommendationResponse =
-            self.send(self.request(Method::GET, url, None)).await?;
+        let response: ClusterRecommendationResponse = self
+            .send(self.request(Method::GET, url, None).await?)
+            .await?;
         Ok(response.recommended_cluster_id.filter(|c| !c.is_empty()))
     }
 
@@ -226,6 +252,7 @@ impl ManagementClient {
         let url = self.url(cluster.as_deref(), &tunnel_path(tunnel), &[]);
         let req = self
             .request(Method::PUT, url, None)
+            .await?
             .header("If-None-Match", "*")
             .header(CLUSTER_SOURCE_HEADER, source)
             .json(&body);
@@ -235,15 +262,16 @@ impl ManagementClient {
     /// Deletes a tunnel. Returns `false` if it did not exist.
     pub async fn delete_tunnel(&self, tunnel: &TunnelRef) -> Result<bool> {
         let url = self.url(tunnel.cluster_id.as_deref(), &tunnel_path(tunnel), &[]);
-        self.send_empty(self.request(Method::DELETE, url, None))
+        self.send_empty(self.request(Method::DELETE, url, None).await?)
             .await
     }
 
     pub async fn list_ports(&self, tunnel: &TunnelRef) -> Result<Vec<TunnelPort>> {
         let path = format!("{}/ports", tunnel_path(tunnel));
         let url = self.url(tunnel.cluster_id.as_deref(), &path, &[]);
-        let response: TunnelPortListResponse =
-            self.send(self.request(Method::GET, url, None)).await?;
+        let response: TunnelPortListResponse = self
+            .send(self.request(Method::GET, url, None).await?)
+            .await?;
         Ok(response.value)
     }
 
@@ -263,6 +291,7 @@ impl ManagementClient {
         };
         let req = self
             .request(Method::PUT, url, None)
+            .await?
             .header("If-None-Match", "*")
             .json(&body);
         self.send(req).await
@@ -272,7 +301,7 @@ impl ManagementClient {
     pub async fn delete_port(&self, tunnel: &TunnelRef, port: u16) -> Result<bool> {
         let path = format!("{}/ports/{port}", tunnel_path(tunnel));
         let url = self.url(tunnel.cluster_id.as_deref(), &path, &[]);
-        self.send_empty(self.request(Method::DELETE, url, None))
+        self.send_empty(self.request(Method::DELETE, url, None).await?)
             .await
     }
 
@@ -294,7 +323,7 @@ impl ManagementClient {
             &path,
             &[("connectionMode", endpoint.connection_mode.clone())],
         );
-        self.send(self.request(Method::PUT, url, auth).json(endpoint))
+        self.send(self.request(Method::PUT, url, auth).await?.json(endpoint))
             .await
     }
 
@@ -307,7 +336,7 @@ impl ManagementClient {
     ) -> Result<bool> {
         let path = format!("{}/endpoints/{endpoint_id}", tunnel_path(tunnel));
         let url = self.url(tunnel.cluster_id.as_deref(), &path, &[]);
-        self.send_empty(self.request(Method::DELETE, url, auth))
+        self.send_empty(self.request(Method::DELETE, url, auth).await?)
             .await
     }
 
@@ -467,16 +496,41 @@ mod tests {
         assert_eq!(cluster_host_suffix("localhost"), None);
     }
 
-    #[test]
-    fn auth_headers() {
-        assert_eq!(Auth::Anonymous.header(), None);
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl UserToken for Counting {
+        fn authorization(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>
+        {
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { Ok(format!("Bearer t{n}")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn auth_headers() {
+        assert_eq!(Auth::Anonymous.header().await.unwrap(), None);
         assert_eq!(
-            Auth::User("github abc".into()).header().as_deref(),
+            Auth::User("github abc".into())
+                .header()
+                .await
+                .unwrap()
+                .as_deref(),
             Some("github abc")
         );
         assert_eq!(
-            Auth::Tunnel("jwt".into()).header().as_deref(),
+            Auth::Tunnel("jwt".into())
+                .header()
+                .await
+                .unwrap()
+                .as_deref(),
             Some("tunnel jwt")
         );
+        // A token source is asked again for every request.
+        let source = Auth::UserToken(Arc::new(Counting(Default::default())));
+        assert_eq!(source.header().await.unwrap().as_deref(), Some("Bearer t0"));
+        assert_eq!(source.header().await.unwrap().as_deref(), Some("Bearer t1"));
+        assert_eq!(format!("{:?}", Auth::User("secret".into())), "User(..)");
     }
 }

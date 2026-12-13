@@ -1,8 +1,9 @@
-//! Credential storage.
+//! Sign-in state on disk.
 //!
-//! One JSON file under the sidecar's config directory, written atomically
-//! (temp file + rename) and readable only by the owner on Unix. An OS-keychain
-//! backend can replace this later behind the same [`CredentialStore`] API.
+//! Secrets never touch this directory: tokens live in the OS credential store
+//! through auth-sdk. The directory holds `session.json` (provider, account and
+//! tenant IDs, written atomically, owner-only on Unix) and `locks/`, auth-sdk's
+//! private coordination directory.
 
 use std::fs;
 use std::io::Write;
@@ -13,47 +14,52 @@ use serde::{Deserialize, Serialize};
 use crate::auth::Provider;
 use crate::{Error, Result};
 
-/// File name of the credential file inside the config directory.
-pub const CREDENTIALS_FILE: &str = "credentials.json";
+/// File name of the session file inside the config directory.
+pub const SESSION_FILE: &str = "session.json";
+/// Plain-text credential file written by sidecar 0.1; migrated and removed on first use.
+pub const LEGACY_CREDENTIALS_FILE: &str = "credentials.json";
 
-/// A signed-in user's credential.
+/// Who is signed in, without any secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Credential {
+pub struct Session {
     pub provider: Provider,
-    /// OAuth client ID the token was issued to; needed to refresh it.
-    pub client_id: String,
-    pub access_token: String,
+    /// OAuth client ID (GitHub or Entra). Absent for Azure CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refresh_token: Option<String>,
-    /// Access token expiry in seconds since the Unix epoch, when the provider says.
+    pub client_id: Option<String>,
+    /// Entra tenant ID (Microsoft only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    /// Entra object ID of the signed-in user (Microsoft only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// GitHub token expiry in seconds since the Unix epoch, when GitHub says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
 }
 
-impl Credential {
-    /// The `Authorization` header value the tunnel service expects.
-    pub fn authorization_header(&self) -> String {
-        match self.provider {
-            Provider::Github => {
-                format!("github client_id={} {}", self.client_id, self.access_token)
-            }
-            Provider::Microsoft => format!("Bearer {}", self.access_token),
-        }
-    }
+/// The sidecar 0.1 credential file, read only to migrate it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LegacyCredential {
+    pub provider: Provider,
+    pub client_id: String,
+    pub access_token: String,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
 }
 
-/// Reads and writes the stored credential.
+/// Reads and writes the session file and owns the lock directory.
 #[derive(Debug, Clone)]
-pub struct CredentialStore {
-    path: PathBuf,
+pub struct SessionStore {
+    dir: PathBuf,
 }
 
-impl CredentialStore {
-    /// A store whose credential file lives in `dir`.
+impl SessionStore {
+    /// A store rooted at `dir`.
     pub fn in_dir(dir: impl AsRef<Path>) -> Self {
         Self {
-            path: dir.as_ref().join(CREDENTIALS_FILE),
+            dir: dir.as_ref().to_path_buf(),
         }
     }
 
@@ -62,47 +68,102 @@ impl CredentialStore {
         Ok(Self::in_dir(default_config_dir()?))
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
-    /// The stored credential, or `None` when nobody is signed in.
-    pub fn load(&self) -> Result<Option<Credential>> {
-        match fs::read(&self.path) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(SESSION_FILE)
     }
 
-    /// Replaces the stored credential.
-    pub fn save(&self, credential: &Credential) -> Result<()> {
-        let dir = self
-            .path
-            .parent()
-            .ok_or_else(|| Error::Invalid("credential path has no parent".into()))?;
-        fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".{CREDENTIALS_FILE}.{}.tmp", std::process::id()));
+    pub(crate) fn legacy_path(&self) -> PathBuf {
+        self.dir.join(LEGACY_CREDENTIALS_FILE)
+    }
+
+    /// auth-sdk's coordination directory: absolute and private, created on demand.
+    pub fn lock_dir(&self) -> Result<PathBuf> {
+        let dir = std::path::absolute(self.dir.join("locks"))?;
+        create_private_dir(&self.dir)?;
+        create_private_dir(&dir)?;
+        Ok(dir)
+    }
+
+    /// The stored session, or `None` when nobody is signed in.
+    pub fn load(&self) -> Result<Option<Session>> {
+        read_json(&self.path())
+    }
+
+    pub(crate) fn load_legacy(&self) -> Result<Option<LegacyCredential>> {
+        read_json(&self.legacy_path())
+    }
+
+    pub(crate) fn remove_legacy(&self) -> Result<bool> {
+        remove(&self.legacy_path())
+    }
+
+    /// Replaces the stored session.
+    pub fn save(&self, session: &Session) -> Result<()> {
+        create_private_dir(&self.dir)?;
+        let path = self.path();
+        let tmp = self
+            .dir
+            .join(format!(".{SESSION_FILE}.{}.tmp", std::process::id()));
         {
             let mut file = open_private(&tmp)?;
-            file.write_all(&serde_json::to_vec_pretty(credential)?)?;
+            file.write_all(&serde_json::to_vec_pretty(session)?)?;
             file.sync_all()?;
         }
-        if let Err(e) = fs::rename(&tmp, &self.path) {
+        if let Err(e) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
         Ok(())
     }
 
-    /// Deletes the stored credential. Returns whether one existed.
+    /// Deletes the session file. Returns whether one existed.
     pub fn clear(&self) -> Result<bool> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        remove(&self.path())
     }
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn remove(path: &Path) -> Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if !dir.exists() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    // auth-sdk refuses a coordination directory that group or others can open.
+    let mode = fs::metadata(dir)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode & 0o700))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> Result<()> {
+    // On Windows the directory inherits the per-user profile directory's ACL.
+    fs::create_dir_all(dir)?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -158,12 +219,12 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
 
-    fn sample() -> Credential {
-        Credential {
-            provider: Provider::Github,
-            client_id: "client".into(),
-            access_token: "gho_secret".into(),
-            refresh_token: None,
+    fn sample() -> Session {
+        Session {
+            provider: Provider::Microsoft,
+            client_id: Some("11111111-2222-3333-4444-555555555555".into()),
+            tenant_id: Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into()),
+            account_id: Some("99999999-8888-7777-6666-555555555555".into()),
             expires_at: None,
         }
     }
@@ -171,42 +232,35 @@ mod tests {
     #[test]
     fn save_load_clear_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let store = CredentialStore::in_dir(dir.path().join("nested"));
+        let store = SessionStore::in_dir(dir.path().join("nested"));
         assert_eq!(store.load().unwrap(), None);
         store.save(&sample()).unwrap();
         assert_eq!(store.load().unwrap(), Some(sample()));
-        let mut updated = sample();
-        updated.access_token = "gho_new".into();
-        store.save(&updated).unwrap();
-        assert_eq!(store.load().unwrap().unwrap().access_token, "gho_new");
         assert!(store.clear().unwrap());
         assert!(!store.clear().unwrap());
         assert_eq!(store.load().unwrap(), None);
     }
 
+    #[test]
+    fn session_file_has_no_secret_fields() {
+        let json = serde_json::to_value(sample()).unwrap();
+        let keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["accountId", "clientId", "provider", "tenantId"]);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn credential_file_is_owner_only() {
+    fn session_file_and_lock_dir_are_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let store = CredentialStore::in_dir(dir.path());
+        let store = SessionStore::in_dir(dir.path().join("home"));
         store.save(&sample()).unwrap();
         let mode = fs::metadata(store.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[test]
-    fn authorization_header_uses_provider_scheme() {
-        assert_eq!(
-            sample().authorization_header(),
-            "github client_id=client gho_secret"
-        );
-        let entra = Credential {
-            provider: Provider::Microsoft,
-            access_token: "eyJ".into(),
-            ..sample()
-        };
-        assert_eq!(entra.authorization_header(), "Bearer eyJ");
+        let locks = store.lock_dir().unwrap();
+        assert!(locks.is_absolute());
+        let mode = fs::metadata(&locks).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

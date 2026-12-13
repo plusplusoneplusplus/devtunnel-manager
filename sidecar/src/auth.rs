@@ -1,16 +1,38 @@
-//! OAuth 2.0 device-code sign-in (RFC 8628) against GitHub or Microsoft Entra ID.
+//! Signing in to the Dev Tunnels service, built on auth-sdk.
 //!
-//! The tunnel service accepts the resulting user token in the `Authorization`
-//! header as `github client_id=<id> <token>` or `Bearer <token>`. GitHub login
-//! defaults to the service GitHub app published in Microsoft's Dev Tunnels SDK.
-//! Entra login requires the caller's own registered public-client app.
+//! The service accepts a user token in the `Authorization` header as
+//! `github client_id=<id> <token>` or `Bearer <Entra token>`. This module only
+//! holds Dev Tunnels specifics (app IDs, scopes, header formats); the OAuth
+//! flows, token refresh and OS keychain storage come from auth-sdk:
+//!
+//! - **GitHub:** device-code sign-in. Defaults to the service GitHub app that
+//!   Microsoft's Dev Tunnels SDK publishes for client applications. The token
+//!   is kept in the OS credential store.
+//! - **Microsoft:** browser (PKCE) or device-code sign-in with the caller's
+//!   registered Entra app in one tenant (`consumers` for personal accounts).
+//!   auth-sdk verifies the ID token, keeps the refresh token in the OS
+//!   credential store and refreshes access tokens on demand.
+//! - **Azure CLI:** the account `az` is signed in to; nothing is stored.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use auth_sdk::github::{GitHubDeviceSignIn, GitHubDeviceSignInOptions};
+use auth_sdk::microsoft::{
+    AzureCliOptions, AzureCliSelection, MicrosoftOAuthSignIn, MicrosoftTokenProvider,
+    MicrosoftTokenSource, OAuthOptions, ProviderOptions,
+};
+use auth_sdk::{
+    Account, AuthError, AuthSdkCredentialStore, CredentialStore, ErrorCode, Refresh, Secret,
+    credential_key,
+};
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
-use crate::store::Credential;
-use crate::{Error, Result, USER_AGENT};
+use crate::store::{Session, SessionStore};
+use crate::{Error, Result};
 
 /// Microsoft's production Dev Tunnels service application (token audience).
 pub const DEV_TUNNELS_APP_ID: &str = "46da2f7e-b5ef-422a-88d4-2a7f9de6a0b2";
@@ -18,15 +40,27 @@ pub const DEV_TUNNELS_APP_ID: &str = "46da2f7e-b5ef-422a-88d4-2a7f9de6a0b2";
 /// Service GitHub app documented for client applications in Microsoft's SDK.
 pub const DEV_TUNNELS_GITHUB_CLIENT_ID: &str = tunnels::contracts::PROD_GITHUB_APP_CLIENT_ID;
 
-const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// The fixed Entra tenant that personal Microsoft accounts belong to.
+pub const CONSUMERS_TENANT_ID: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// auth-sdk namespace for everything this crate stores.
+pub const NAMESPACE: &str = "devtunnel-sidecar";
+
+const MICROSOFT_AUTHORITY: &str = "https://login.microsoftonline.com";
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(900);
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Refresh a Microsoft token this many seconds before it expires.
+const REFRESH_MARGIN_SECS: u64 = 300;
 
 /// Identity provider for user sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Provider {
     Github,
     Microsoft,
+    /// The Azure CLI's signed-in account (`az login`).
+    AzureCli,
 }
 
 impl Provider {
@@ -42,7 +76,7 @@ impl Provider {
             .or_else(|| environment.filter(|id| !id.trim().is_empty()))
             .or_else(|| match self {
                 Self::Github => Some(DEV_TUNNELS_GITHUB_CLIENT_ID.into()),
-                Self::Microsoft => None,
+                Self::Microsoft | Self::AzureCli => None,
             })
             .ok_or_else(|| {
                 Error::Invalid(format!(
@@ -52,265 +86,413 @@ impl Provider {
             })
     }
 
-    /// Authorization scheme the tunnel service expects for this provider's tokens.
-    pub fn auth_scheme(self) -> &'static str {
-        match self {
-            Provider::Github => "github",
-            Provider::Microsoft => "Bearer",
-        }
-    }
-
     /// Environment variable holding the OAuth client ID for this provider.
     pub fn client_id_env(self) -> &'static str {
         match self {
             Provider::Github => "DTM_GITHUB_CLIENT_ID",
-            Provider::Microsoft => "DTM_ENTRA_CLIENT_ID",
-        }
-    }
-
-    /// Production device-code endpoints for this provider.
-    pub fn endpoints(self) -> Endpoints {
-        match self {
-            Provider::Github => Endpoints {
-                device_code: "https://github.com/login/device/code".into(),
-                token: "https://github.com/login/oauth/access_token".into(),
-            },
-            Provider::Microsoft => Endpoints {
-                device_code:
-                    "https://login.microsoftonline.com/organizations/oauth2/v2.0/devicecode".into(),
-                token: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token".into(),
-            },
-        }
-    }
-
-    /// OAuth scopes to request.
-    pub fn default_scopes(self) -> String {
-        match self {
-            Provider::Github => "read:user read:org".into(),
-            Provider::Microsoft => {
-                format!("{DEV_TUNNELS_APP_ID}/.default offline_access openid profile")
-            }
+            Provider::Microsoft | Provider::AzureCli => "DTM_ENTRA_CLIENT_ID",
         }
     }
 }
 
-/// Device-code and token endpoint URLs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Endpoints {
-    pub device_code: String,
-    pub token: String,
+/// Turns `--tenant` input into a tenant ID. `consumers` means personal
+/// Microsoft accounts; `organizations` and `common` are refused because
+/// auth-sdk verifies ID tokens against one tenant.
+pub fn resolve_tenant(input: &str) -> Result<String> {
+    let value = input.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "consumers" => Ok(CONSUMERS_TENANT_ID.into()),
+        "organizations" | "common" => Err(Error::Invalid(
+            "pass your organization's tenant ID (a GUID), or `consumers` for a personal Microsoft account".into(),
+        )),
+        v if is_guid(v) => Ok(value),
+        _ => Err(Error::Invalid(format!(
+            "tenant must be a tenant ID (GUID) or `consumers`, not `{input}`"
+        ))),
+    }
+}
+
+fn is_guid(v: &str) -> bool {
+    v.len() == 36
+        && v.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
 }
 
 /// What the user must do to finish signing in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceCodePrompt {
-    pub verification_uri: String,
-    pub user_code: String,
-    /// Seconds until the code expires.
-    pub expires_in: u64,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum SignInPrompt {
+    /// Open `verification_uri` and enter `user_code`.
+    DeviceCode {
+        verification_uri: String,
+        user_code: String,
+        /// Seconds until the code expires.
+        expires_in: u64,
+    },
+    /// Open `url` in a browser; it redirects back to a local port.
+    Browser { url: String },
 }
 
-#[derive(Debug, Deserialize)]
-struct DeviceCodeResponse {
-    device_code: String,
-    user_code: String,
-    #[serde(alias = "verification_url")]
-    verification_uri: String,
-    expires_in: u64,
-    #[serde(default)]
-    interval: Option<u64>,
+/// How to run a Microsoft sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MicrosoftFlow {
+    #[default]
+    Browser,
+    DeviceCode,
 }
 
-#[derive(Debug, Deserialize)]
-struct TokenResponse {
-    access_token: Option<String>,
-    refresh_token: Option<String>,
-    expires_in: Option<u64>,
-    error: Option<String>,
-    error_description: Option<String>,
-    #[serde(default)]
-    interval: Option<u64>,
+/// Source of the `Authorization` header for user requests. Implemented by
+/// [`Authenticator`]; tests and embedders can supply their own.
+pub trait UserToken: Send + Sync {
+    /// A full header value such as `github client_id=… gho_…` or `Bearer eyJ…`.
+    fn authorization(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>>;
 }
 
-/// A device-code sign-in client for one provider and OAuth app.
-#[derive(Debug, Clone)]
-pub struct DeviceCodeFlow {
-    http: reqwest::Client,
-    provider: Provider,
-    client_id: String,
-    scopes: String,
-    endpoints: Endpoints,
-    /// Overrides the provider's polling interval (tests use zero).
-    poll_interval: Option<Duration>,
+/// The OS credential store, as auth-sdk configures it.
+pub fn os_store() -> Arc<dyn CredentialStore> {
+    Arc::new(AuthSdkCredentialStore::os())
 }
 
-impl DeviceCodeFlow {
-    pub fn new(provider: Provider, client_id: impl Into<String>) -> Self {
-        let client_id = client_id.into();
-        // GitHub Apps use their registered permissions rather than OAuth scopes.
-        let scopes = if provider == Provider::Github && client_id == DEV_TUNNELS_GITHUB_CLIENT_ID {
-            String::new()
-        } else {
-            provider.default_scopes()
-        };
-        Self {
-            http: reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .timeout(Duration::from_secs(30))
-                .build()
-                .expect("static reqwest config"),
-            provider,
-            client_id,
-            scopes,
-            endpoints: provider.endpoints(),
-            poll_interval: None,
-        }
+/// Signs in, signs out and hands out tokens for the session in a [`SessionStore`].
+#[derive(Clone)]
+pub struct Accounts {
+    sessions: SessionStore,
+    secrets: Arc<dyn CredentialStore>,
+}
+
+impl Accounts {
+    /// Sessions in `sessions`, secrets in the OS credential store.
+    pub fn new(sessions: SessionStore) -> Self {
+        Self::with_secret_store(sessions, os_store())
     }
 
-    pub fn with_endpoints(mut self, endpoints: Endpoints) -> Self {
-        self.endpoints = endpoints;
-        self
+    /// Trusted injection for tests and embedders (GitHub tokens only; Microsoft
+    /// refresh tokens always use auth-sdk's default OS store).
+    pub fn with_secret_store(sessions: SessionStore, secrets: Arc<dyn CredentialStore>) -> Self {
+        Self { sessions, secrets }
     }
 
-    pub fn with_scopes(mut self, scopes: impl Into<String>) -> Self {
-        self.scopes = scopes.into();
-        self
+    pub fn sessions(&self) -> &SessionStore {
+        &self.sessions
     }
 
-    pub fn with_poll_interval(mut self, interval: Duration) -> Self {
-        self.poll_interval = Some(interval);
-        self
+    /// The current session, migrating a sidecar 0.1 `credentials.json` first.
+    pub fn session(&self) -> Result<Option<Session>> {
+        self.migrate_legacy()?;
+        self.sessions.load()
     }
 
-    /// Runs the whole flow: requests a code, calls `prompt` so the caller can
-    /// show it, then polls until the user approves, declines, or the code expires.
-    pub async fn sign_in(&self, prompt: impl FnOnce(&DeviceCodePrompt)) -> Result<Credential> {
-        let mut form = vec![("client_id", self.client_id.as_str())];
-        if !self.scopes.is_empty() {
-            form.push(("scope", self.scopes.as_str()));
-        }
-        let code: DeviceCodeResponse = self
-            .http
-            .post(&self.endpoints.device_code)
-            .header("Accept", "application/json")
-            .form(&form)
-            .send()
-            .await?
-            .error_for_status()
-            .map_err(|e| Error::Auth(format!("device code request rejected: {e}")))?
-            .json()
-            .await?;
-
-        prompt(&DeviceCodePrompt {
-            verification_uri: code.verification_uri.clone(),
-            user_code: code.user_code.clone(),
-            expires_in: code.expires_in,
-        });
-
-        let mut interval = Duration::from_secs(code.interval.unwrap_or(5).max(1));
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(code.expires_in);
-        loop {
-            tokio::time::sleep(self.poll_interval.unwrap_or(interval)).await;
-            if tokio::time::Instant::now() > deadline {
-                return Err(Error::Auth("the sign-in code expired".into()));
-            }
-            let response = self
-                .request_token(&[
-                    ("client_id", self.client_id.as_str()),
-                    ("grant_type", DEVICE_CODE_GRANT),
-                    ("device_code", code.device_code.as_str()),
-                ])
-                .await?;
-            match response.error.as_deref() {
-                None => return self.credential_from(response, None),
-                Some("authorization_pending") => {}
-                Some("slow_down") => {
-                    // RFC 8628 3.5: add 5 seconds, or use the interval the server sends.
-                    interval = response
-                        .interval
-                        .map(Duration::from_secs)
-                        .unwrap_or(interval + Duration::from_secs(5));
-                }
-                Some("expired_token") => {
-                    return Err(Error::Auth("the sign-in code expired".into()));
-                }
-                Some("access_denied") | Some("authorization_declined") => {
-                    return Err(Error::Auth("sign-in was declined".into()));
-                }
-                Some(other) => return Err(token_error(other, response.error_description)),
-            }
-        }
-    }
-
-    /// Exchanges a refresh token for a new access token (Entra only; GitHub
-    /// OAuth app tokens do not expire unless the app opts in).
-    pub async fn refresh(&self, credential: &Credential) -> Result<Credential> {
-        let refresh_token = credential
-            .refresh_token
-            .as_deref()
-            .ok_or(Error::NotSignedIn)?;
-        let response = self
-            .request_token(&[
-                ("client_id", self.client_id.as_str()),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token),
-                ("scope", self.scopes.as_str()),
-            ])
-            .await?;
-        if let Some(error) = response.error.as_deref() {
-            return Err(match error {
-                "invalid_grant" => Error::NotSignedIn,
-                other => token_error(other, response.error_description),
-            });
-        }
-        self.credential_from(response, Some(refresh_token))
-    }
-
-    async fn request_token(&self, form: &[(&str, &str)]) -> Result<TokenResponse> {
-        // Both providers return errors such as `authorization_pending` in a JSON
-        // body, with 200 (GitHub) or 400 (Entra), so the status is not checked here.
-        let response = self
-            .http
-            .post(&self.endpoints.token)
-            .header("Accept", "application/json")
-            .form(form)
-            .send()
-            .await?;
-        let status = response.status();
-        let body = response.text().await?;
-        serde_json::from_str(&body).map_err(|_| {
-            Error::Auth(format!(
-                "token endpoint returned {status} with an unreadable body"
-            ))
-        })
-    }
-
-    fn credential_from(
+    /// GitHub device-code sign-in. `prompt` is called once with the code to show.
+    pub async fn sign_in_github(
         &self,
-        response: TokenResponse,
-        previous_refresh: Option<&str>,
-    ) -> Result<Credential> {
-        let access_token = response
-            .access_token
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| Error::Auth("token endpoint returned no access token".into()))?;
-        Ok(Credential {
-            provider: self.provider,
-            client_id: self.client_id.clone(),
-            access_token,
-            refresh_token: response
-                .refresh_token
-                .or(previous_refresh.map(String::from)),
-            expires_at: response.expires_in.map(|secs| now_secs() + secs),
+        client_id: String,
+        prompt: impl FnOnce(&SignInPrompt),
+        cancel: &CancellationToken,
+    ) -> Result<Session> {
+        // GitHub Apps use their registered permissions rather than OAuth scopes.
+        let scopes = if client_id == DEV_TUNNELS_GITHUB_CLIENT_ID {
+            vec![]
+        } else {
+            vec!["read:user".into(), "read:org".into()]
+        };
+        let flow = GitHubDeviceSignIn::new(GitHubDeviceSignInOptions {
+            host: "github.com".into(),
+            client_id: client_id.clone(),
+            scopes,
+        })?;
+        self.finish_github(flow, client_id, prompt, cancel).await
+    }
+
+    /// Runs an already-configured GitHub flow (tests inject a fake transport).
+    pub async fn finish_github(
+        &self,
+        flow: GitHubDeviceSignIn,
+        client_id: String,
+        prompt: impl FnOnce(&SignInPrompt),
+        cancel: &CancellationToken,
+    ) -> Result<Session> {
+        let authorization = flow.begin().await?;
+        prompt(&SignInPrompt::DeviceCode {
+            verification_uri: authorization.code.verification_uri.clone(),
+            user_code: authorization.code.user_code.clone(),
+            expires_in: (authorization.code.expires_at / 1000).saturating_sub(now_secs()),
+        });
+        let token = flow.wait(&authorization, cancel).await?;
+        self.sign_out().await?;
+        self.secrets
+            .write(&github_key(&client_id), &token.access_token)?;
+        let session = Session {
+            provider: Provider::Github,
+            client_id: Some(client_id),
+            tenant_id: None,
+            account_id: None,
+            expires_at: token.expires_at.map(|ms| ms / 1000),
+        };
+        self.sessions.save(&session)?;
+        Ok(session)
+    }
+
+    /// Microsoft sign-in to `tenant_id` with a registered Entra public-client app.
+    pub async fn sign_in_microsoft(
+        &self,
+        client_id: String,
+        tenant_id: String,
+        flow: MicrosoftFlow,
+        prompt: impl FnOnce(&SignInPrompt),
+    ) -> Result<Session> {
+        let options = self.oauth_options(&client_id, &tenant_id)?;
+        let sign_in = MicrosoftOAuthSignIn::new(options, None, SIGN_IN_TIMEOUT)?;
+        let instructions = match flow {
+            MicrosoftFlow::Browser => sign_in.begin_browser().await?,
+            MicrosoftFlow::DeviceCode => sign_in.begin_device().await?,
+        };
+        match (instructions.authorization_url, instructions.user_code) {
+            (Some(url), _) => prompt(&SignInPrompt::Browser { url }),
+            (None, Some(user_code)) => prompt(&SignInPrompt::DeviceCode {
+                verification_uri: instructions.verification_uri.unwrap_or_default(),
+                user_code,
+                expires_in: (instructions.expires_at / 1000).saturating_sub(now_secs()),
+            }),
+            (None, None) => return Err(Error::Auth("sign-in returned no instructions".into())),
+        }
+        let result = sign_in.wait().await?;
+        let new_account = result.account.id.clone();
+        // Replace any previous session, but keep the refresh token just stored
+        // when the same account signs in again.
+        if let Some(old) = self.sessions.load()?
+            && !(old.provider == Provider::Microsoft
+                && old.account_id.as_deref() == Some(&new_account)
+                && old.client_id.as_deref() == Some(&client_id)
+                && old.tenant_id.as_deref() == Some(&tenant_id))
+        {
+            self.forget(&old).await?;
+        }
+        let session = Session {
+            provider: Provider::Microsoft,
+            client_id: Some(client_id),
+            tenant_id: Some(tenant_id),
+            account_id: Some(new_account),
+            expires_at: None,
+        };
+        self.sessions.save(&session)?;
+        Ok(session)
+    }
+
+    /// Uses the Azure CLI's signed-in account. Fetches a token once to prove it works.
+    pub async fn sign_in_azure_cli(&self) -> Result<Session> {
+        let session = Session {
+            provider: Provider::AzureCli,
+            client_id: None,
+            tenant_id: None,
+            account_id: None,
+            expires_at: None,
+        };
+        let authenticator = Authenticator::for_session(self, session.clone())?;
+        authenticator.authorization().await?;
+        self.sign_out().await?;
+        self.sessions.save(&session)?;
+        Ok(session)
+    }
+
+    /// Forgets the signed-in user and their stored tokens. Returns whether anyone was signed in.
+    pub async fn sign_out(&self) -> Result<bool> {
+        self.migrate_legacy()?;
+        let Some(session) = self.sessions.load()? else {
+            return Ok(false);
+        };
+        self.forget(&session).await?;
+        self.sessions.clear()?;
+        Ok(true)
+    }
+
+    async fn forget(&self, session: &Session) -> Result<()> {
+        match session.provider {
+            Provider::Github => {
+                if let Some(client_id) = &session.client_id {
+                    self.secrets.delete(&github_key(client_id))?;
+                }
+            }
+            Provider::Microsoft => {
+                if let Ok(provider) = self.microsoft_provider(session) {
+                    provider
+                        .delete_credentials(&CancellationToken::new())
+                        .await?;
+                }
+            }
+            Provider::AzureCli => {}
+        }
+        Ok(())
+    }
+
+    /// A token source for the stored session.
+    pub fn authenticator(&self) -> Result<Authenticator> {
+        let session = self.session()?.ok_or(Error::NotSignedIn)?;
+        Authenticator::for_session(self, session)
+    }
+
+    fn oauth_options(&self, client_id: &str, tenant_id: &str) -> Result<OAuthOptions> {
+        Ok(OAuthOptions {
+            namespace: NAMESPACE.into(),
+            authority: format!("{MICROSOFT_AUTHORITY}/{tenant_id}"),
+            client_id: client_id.into(),
+            scopes: vec![
+                format!("{DEV_TUNNELS_APP_ID}/.default"),
+                "openid".into(),
+                "profile".into(),
+                "offline_access".into(),
+            ],
+            target: DEV_TUNNELS_APP_ID.into(),
+            resource: None,
+            coordination_dir: self.sessions.lock_dir()?,
         })
+    }
+
+    fn microsoft_provider(&self, session: &Session) -> Result<MicrosoftTokenProvider> {
+        let source = match session.provider {
+            Provider::Microsoft => {
+                let (Some(client_id), Some(tenant), Some(account)) =
+                    (&session.client_id, &session.tenant_id, &session.account_id)
+                else {
+                    return Err(Error::NotSignedIn);
+                };
+                MicrosoftTokenSource::OAuth {
+                    options: self.oauth_options(client_id, tenant)?,
+                    account: Account {
+                        id: account.clone(),
+                        tenant: tenant.clone(),
+                    },
+                }
+            }
+            Provider::AzureCli => MicrosoftTokenSource::AzureCli(AzureCliOptions {
+                namespace: NAMESPACE.into(),
+                resource: DEV_TUNNELS_APP_ID.into(),
+                selection: AzureCliSelection::ActiveAccount,
+            }),
+            Provider::Github => return Err(Error::Invalid("not a Microsoft session".into())),
+        };
+        let mut options = ProviderOptions::new(source, Refresh::Auto);
+        options.expiry_margin_seconds = REFRESH_MARGIN_SECS;
+        options.timeout = TOKEN_TIMEOUT;
+        Ok(MicrosoftTokenProvider::new(options)?)
+    }
+
+    /// Moves a sidecar 0.1 GitHub token into the OS credential store and
+    /// deletes the plain-text file. Microsoft tokens from 0.1 were issued
+    /// without an ID token, so those users sign in again.
+    fn migrate_legacy(&self) -> Result<()> {
+        let Some(legacy) = self.sessions.load_legacy()? else {
+            return Ok(());
+        };
+        if self.sessions.load()?.is_none() && legacy.provider == Provider::Github {
+            self.secrets.write(
+                &github_key(&legacy.client_id),
+                &Secret::new(legacy.access_token),
+            )?;
+            self.sessions.save(&Session {
+                provider: Provider::Github,
+                client_id: Some(legacy.client_id),
+                tenant_id: None,
+                account_id: None,
+                expires_at: legacy.expires_at,
+            })?;
+        }
+        self.sessions.remove_legacy()?;
+        Ok(())
     }
 }
 
-fn token_error(code: &str, description: Option<String>) -> Error {
-    match description {
-        Some(d) => Error::Auth(format!("{code}: {d}")),
-        None => Error::Auth(code.to_string()),
+/// Hands out a current `Authorization` header for one session, refreshing
+/// Microsoft tokens through auth-sdk as they near expiry.
+pub struct Authenticator {
+    session: Session,
+    kind: Kind,
+}
+
+enum Kind {
+    Github {
+        secrets: Arc<dyn CredentialStore>,
+        client_id: String,
+    },
+    Microsoft(Box<MicrosoftTokenProvider>),
+}
+
+impl Authenticator {
+    fn for_session(accounts: &Accounts, session: Session) -> Result<Self> {
+        let kind = match session.provider {
+            Provider::Github => Kind::Github {
+                secrets: accounts.secrets.clone(),
+                client_id: session.client_id.clone().ok_or(Error::NotSignedIn)?,
+            },
+            Provider::Microsoft | Provider::AzureCli => {
+                Kind::Microsoft(Box::new(accounts.microsoft_provider(&session)?))
+            }
+        };
+        Ok(Self { session, kind })
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    async fn header(&self) -> Result<String> {
+        match &self.kind {
+            Kind::Github { secrets, client_id } => {
+                if self.session.expires_at.is_some_and(|exp| exp <= now_secs()) {
+                    return Err(Error::NotSignedIn);
+                }
+                let token = secrets
+                    .read(&github_key(client_id))?
+                    .ok_or(Error::NotSignedIn)?;
+                Ok(format!("github client_id={client_id} {}", token.expose()))
+            }
+            Kind::Microsoft(provider) => {
+                let token = provider.get_token(false, &CancellationToken::new()).await?;
+                Ok(format!("Bearer {}", token.access_token.expose()))
+            }
+        }
+    }
+}
+
+impl UserToken for Authenticator {
+    fn authorization(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>> {
+        Box::pin(self.header())
+    }
+}
+
+fn github_key(client_id: &str) -> String {
+    credential_key(&[NAMESPACE, "github", "github.com", client_id])
+}
+
+impl From<AuthError> for Error {
+    fn from(e: AuthError) -> Self {
+        match e.code {
+            ErrorCode::LoginRequired
+            | ErrorCode::InteractionRequired
+            | ErrorCode::TokenExpired
+            | ErrorCode::AccountMismatch => Error::NotSignedIn,
+            ErrorCode::CliUnavailable => {
+                Error::Auth("Azure CLI not found or not signed in; run `az login`".into())
+            }
+            ErrorCode::AccessDenied => Error::Auth("sign-in was declined".into()),
+            ErrorCode::TimedOut => Error::Auth("sign-in timed out".into()),
+            ErrorCode::Cancelled => Error::Auth("sign-in was cancelled".into()),
+            ErrorCode::InvalidConfiguration => Error::Invalid(
+                "invalid sign-in settings (client ID must be a GUID for Microsoft)".into(),
+            ),
+            ErrorCode::StorageUnavailable
+            | ErrorCode::StorageLocked
+            | ErrorCode::StorageDenied
+            | ErrorCode::StorageFailed => Error::Auth(format!(
+                "OS credential store unavailable ({:?}); unlock your keychain or keyring",
+                e.code
+            )),
+            other => Error::Auth(format!("{other:?}")),
+        }
     }
 }
 
@@ -357,40 +539,50 @@ mod tests {
         assert!(
             matches!(Provider::Microsoft.resolve_client_id(None, None), Err(Error::Invalid(m)) if m.contains("DTM_ENTRA_CLIENT_ID"))
         );
-        assert_eq!(
-            Provider::Microsoft
-                .resolve_client_id(None, Some("entra-app".into()))
-                .unwrap(),
-            "entra-app"
-        );
     }
 
     #[test]
-    fn provider_schemes_and_scopes() {
-        assert_eq!(Provider::Github.auth_scheme(), "github");
-        assert_eq!(Provider::Microsoft.auth_scheme(), "Bearer");
-        assert!(
-            Provider::Microsoft
-                .default_scopes()
-                .starts_with(DEV_TUNNELS_APP_ID)
+    fn tenants() {
+        assert_eq!(resolve_tenant("Consumers").unwrap(), CONSUMERS_TENANT_ID);
+        assert_eq!(
+            resolve_tenant("AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap(),
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         );
-        assert!(
-            Provider::Microsoft
-                .default_scopes()
-                .contains("offline_access")
-        );
-        assert_eq!(Provider::Github.default_scopes(), "read:user read:org");
+        assert!(matches!(
+            resolve_tenant("organizations"),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            resolve_tenant("contoso.com"),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]
-    fn provider_serializes_lowercase() {
+    fn provider_serializes_kebab_case() {
         assert_eq!(
-            serde_json::to_string(&Provider::Github).unwrap(),
-            "\"github\""
+            serde_json::to_string(&Provider::AzureCli).unwrap(),
+            "\"azure-cli\""
         );
         assert_eq!(
             serde_json::from_str::<Provider>("\"microsoft\"").unwrap(),
             Provider::Microsoft
         );
+        assert_eq!(
+            serde_json::from_str::<Provider>("\"github\"").unwrap(),
+            Provider::Github
+        );
+    }
+
+    #[test]
+    fn auth_errors_map_to_sidecar_errors() {
+        assert!(matches!(
+            Error::from(AuthError::new(ErrorCode::LoginRequired)),
+            Error::NotSignedIn
+        ));
+        assert!(matches!(
+            Error::from(AuthError::new(ErrorCode::AccessDenied)),
+            Error::Auth(_)
+        ));
     }
 }

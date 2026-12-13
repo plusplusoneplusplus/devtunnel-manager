@@ -4,8 +4,9 @@
 //! It talks to the public Dev Tunnels service directly instead of shelling out
 //! to the `devtunnel` CLI:
 //!
-//! - [`auth`]: OAuth 2.0 device-code sign-in against GitHub or Microsoft Entra ID.
-//! - [`store`]: on-disk credential storage (owner-only file permissions).
+//! - [`auth`]: sign-in with GitHub, Microsoft Entra ID or the Azure CLI, on top of
+//!   auth-sdk (OAuth flows, token refresh, OS credential store).
+//! - [`store`]: the session file (who is signed in; no secrets).
 //! - [`jwt`]: unverified parsing of tunnel access token claims (expiry, scopes).
 //! - [`api`]: the tunnel management REST API (tunnels, ports, endpoints, tokens).
 //! - [`contracts`]: the JSON data contracts shared with the service.
