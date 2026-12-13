@@ -1,9 +1,9 @@
 [package]
 name = "devtunnel-sidecar"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Standalone Rust client for Microsoft Dev Tunnels: device-code sign-in and the tunnel management API"
+description = "Standalone Rust client for Microsoft Dev Tunnels: sign-in, the tunnel management API and relay"
 license = "MIT"
 repository = "https://github.com/plusplusoneplusplus/devtunnel-manager"
 publish = false
@@ -23,12 +23,15 @@ default = ["cli"]
 cli = ["dep:clap", "tokio/signal"]
 
 [dependencies]
+# Sign-in, token refresh and OS keychain storage. Imported as `auth_sdk`.
+auth-sdk = { package = "auth", git = "https://github.com/plusplusoneplusplus/auth-sdk", rev = "b6140d2139fc1cd74deddc3a4101b6e801c1d066", version = "0.2.0", default-features = false }
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "http2", "json", "query", "rustls", "system-proxy"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
+tokio-util = "0.7"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
 tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "c16eb5a16b55521eedb3fdbdee81e51d604ad076", version = "0.1.0", default-features = false, features = ["connections", "vendored-openssl"] }
 url = "2.5.9"

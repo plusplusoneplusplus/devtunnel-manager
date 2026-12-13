@@ -15,7 +15,7 @@ Sign-in, token storage and the management API are this crate's own code. Hosting
 devtunnel-sidecar = { git = "https://github.com/plusplusoneplusplus/devtunnel-manager", tag = "sidecar-v0.1.1", default-features = false }
 ```
 
-The library is `devtunnel_sidecar`: `auth::DeviceCodeFlow` for sign-in, `store::CredentialStore`, `api::ManagementClient` for tunnels, ports and tokens, and `relay::host` / `relay::connect`. It is not on crates.io, because crates.io refuses crates with git dependencies and Microsoft's `tunnels` crate is only on GitHub.
+The library is `devtunnel_sidecar`: `auth::Accounts` for sign-in and `auth::Authenticator` for tokens, `store::SessionStore`, `api::ManagementClient` for tunnels, ports and tokens, and `relay::host` / `relay::connect`. It is not on crates.io, because crates.io refuses crates with git dependencies and Microsoft's `tunnels` crate is only on GitHub.
 
 **Releasing:** bump `version` in `Cargo.toml`, merge, then push the tag `sidecar-v<version>`. The `Sidecar release` workflow builds Windows x64 and publishes the release. Node and Rust CI still run on both Linux and Windows.
 
@@ -31,19 +31,20 @@ Rust 1.88 or newer. The relay's SSH layer needs OpenSSL, which is built from sou
 
 ## Sign in
 
-The service accepts a GitHub token (`Authorization: github client_id=<id> <token>`) or a Microsoft Entra token (`Authorization: Bearer …`). `dtm` gets one with the OAuth device-code flow. GitHub login defaults to the service GitHub app that [Microsoft's Dev Tunnels SDK documents for client applications](https://github.com/microsoft/dev-tunnels/blob/c16eb5a16b55521eedb3fdbdee81e51d604ad076/rs/src/contracts/tunnel_service_properties.rs#L83): no app registration or client ID is needed for the default login. This is a separate sign-in from the Microsoft `devtunnel` CLI; it does not import its credentials or your Windows sign-in.
+The service accepts a GitHub token (`Authorization: github client_id=<id> <token>`) or a Microsoft Entra token (`Authorization: Bearer …`). Sign-in, token refresh and token storage come from [auth-sdk](https://github.com/plusplusoneplusplus/auth-sdk), so the sidecar and other apps share one implementation. This is a separate sign-in from the Microsoft `devtunnel` CLI; it does not import its credentials or your Windows sign-in.
 
-- **GitHub (default):** run `dtm login`, open the displayed URL, and approve the device code. In PowerShell, use `.\dtm.exe login` if the executable is in the current directory. For your own OAuth app, enable Device Flow and use `dtm login --client-id <id>` or `DTM_GITHUB_CLIENT_ID`. Precedence: command-line ID, nonempty environment ID, then the service app. The service GitHub app uses its registered permissions; custom OAuth apps request `read:user read:org`.
-- **Microsoft Entra:** register a public-client app with the Dev Tunnels API permission. Then run `DTM_ENTRA_CLIENT_ID=<id> dtm login --provider microsoft`. Whether the service accepts third-party Entra apps is still unverified.
+- **GitHub (default):** run `dtm login`, open the displayed URL, and approve the device code. In PowerShell, use `.\dtm.exe login` if the executable is in the current directory. It defaults to the service GitHub app that [Microsoft's Dev Tunnels SDK documents for client applications](https://github.com/microsoft/dev-tunnels/blob/c16eb5a16b55521eedb3fdbdee81e51d604ad076/rs/src/contracts/tunnel_service_properties.rs#L83), so no app registration or client ID is needed. For your own OAuth app, enable Device Flow and use `dtm login --client-id <id>` or `DTM_GITHUB_CLIENT_ID`. Precedence: command-line ID, nonempty environment ID, then the service app. The service GitHub app uses its registered permissions; custom OAuth apps request `read:user read:org`.
+- **Microsoft (work, school or personal account):** register a public-client app with the Dev Tunnels API permission and a `http://localhost` redirect URI (for personal accounts, allow "personal Microsoft accounts"). Then run `dtm login --provider microsoft --client-id <id> --tenant <tenant-id>`, or `--tenant consumers` for a personal account (also `DTM_ENTRA_CLIENT_ID`, `DTM_ENTRA_TENANT_ID`). `dtm` prints a sign-in URL; finish it in any browser on this machine, or pass `--open-with <browser>` to have `dtm` open it. `--device` uses a device code instead. The ID token is verified, and access tokens are refreshed shortly before they expire, including during a long `dtm host`. Whether the service accepts third-party Entra apps is still unverified.
+- **Azure CLI:** `dtm login --azure-cli` uses the account `az login` signed in to, with no app registration. It works only if the service accepts Azure CLI tokens for its API.
 
-The credential is stored in `credentials.json`, which is owner-only on Unix. The file lives under `$DTM_HOME`, `%APPDATA%\devtunnel-sidecar`, `$XDG_CONFIG_HOME/devtunnel-sidecar` or `~/.config/devtunnel-sidecar`, checked in that order. An Entra token is refreshed automatically five minutes before it expires.
+Tokens are kept in the OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never in a file. A locked or missing keyring makes sign-in fail rather than fall back to plain text. The config directory (`$DTM_HOME`, `%APPDATA%\devtunnel-sidecar`, `$XDG_CONFIG_HOME/devtunnel-sidecar` or `~/.config/devtunnel-sidecar`, checked in that order) holds `session.json` (provider, tenant and account IDs) and a private `locks/` directory. A `credentials.json` from sidecar 0.1 is migrated on first use (GitHub) or removed with a prompt to sign in again (Microsoft).
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `dtm login [--provider github\|microsoft] [--client-id ID]` | Device-code sign-in |
-| `dtm logout`, `dtm status` | Forget or show the stored credential |
+| `dtm login [--provider github\|microsoft\|azure-cli] [--client-id ID] [--tenant ID\|consumers] [--device] [--open-with PROGRAM]` | Sign in (see [Sign in](#sign-in)) |
+| `dtm logout`, `dtm status` | Forget or show the signed-in account |
 | `dtm list` | Your tunnels across all clusters |
 | `dtm show <tunnel>` | One tunnel with its ports and public URLs |
 | `dtm create <tunnel>` | Create a private tunnel (fails if it exists) |
@@ -64,7 +65,7 @@ A `connect` token lets scripts reach a private tunnel's web URL without a browse
 
 `cargo test` needs no network or account. Besides the unit tests:
 
-- `tests/auth_flow.rs` and `tests/management_api.rs` run sign-in and the REST client against a mock HTTP server.
+- `tests/auth_flow.rs` runs sign-in through auth-sdk with a fake identity provider and an in-memory secret store, including the 0.1 credential migration. `tests/management_api.rs` runs the REST client against a mock HTTP server.
 - `tests/relay_mock.rs` runs `host` and `connect` end to end against a mock service and a mock relay (a local WebSocket server speaking SSH, like the real relay). It checks that the right tunnel token reaches the endpoint update and the relay, the relay subprotocols and host id header, reconnect with a freshly issued token after the relay drops, endpoint removal on exit, the client's host-key check, and bytes making the round trip from a local port through a `direct-tcpip` channel. It cannot cover the host's data path, because the real relay opens a custom SSH channel type that the mock's SSH server can't, so that part is in the manual test below.
 
 A loopback `--service-uri` (such as `http://localhost:8080`) also turns off the proxy for the relay, so `dtm` can run against a local mock.
@@ -84,8 +85,8 @@ Use the built-in GitHub login (see [Sign in](#sign-in)), and ideally a second ma
 
 ## Layout
 
-- `src/auth.rs`: device-code flow and refresh (RFC 8628) for GitHub and Entra.
-- `src/store.rs`: the credential file (atomic write, owner-only on Unix).
+- `src/auth.rs`: Dev Tunnels sign-in on top of auth-sdk: app IDs, scopes, header formats, `Accounts` (sign in/out) and `Authenticator` (a fresh header per request).
+- `src/store.rs`: the session file (atomic write, owner-only on Unix) and auth-sdk's lock directory.
 - `src/api.rs`: the management REST client: cluster routing, `api-version`, tunnels, ports, endpoints, tokens, and error mapping.
 - `src/contracts.rs`: the service's JSON contracts. Unknown fields are kept.
 - `src/jwt.rs`: unverified reading of token claims (`exp`, scopes) for refresh and logs.
