@@ -37,6 +37,15 @@ enum Command {
     Login(LoginArgs),
     /// Forget the stored credential.
     Logout,
+    /// Open a local web page to sign in, manage and host tunnels, and show QR codes.
+    Ui {
+        /// Local port for the page (default: any free port).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Print the page URL without opening a browser.
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Show who is signed in.
     Status,
     /// List your tunnels.
@@ -176,6 +185,19 @@ async fn run(cli: Cli) -> Result<()> {
                 }
             });
             Ok(())
+        }
+        Command::Ui { port, no_open } => {
+            let ui = devtunnel_sidecar::ui::Ui::bind(accounts, cli.service_uri, port).await?;
+            let url = ui.url();
+            if json_output {
+                println!("{}", json!({ "event": "listening", "url": url }));
+            } else {
+                eprintln!("dtm ui is running at:\n{url}\nPress Ctrl+C to stop.");
+            }
+            if !no_open && let Err(e) = open_browser(&url) {
+                eprintln!("could not open a browser ({e}); open the URL above");
+            }
+            ui.serve(ctrl_c()).await
         }
         Command::Status => {
             let session = accounts.session()?;
@@ -431,9 +453,26 @@ async fn run_tunnel_command(
             )
             .await?;
         }
-        Command::Login(_) | Command::Logout | Command::Status => unreachable!("handled in run"),
+        Command::Login(_) | Command::Logout | Command::Status | Command::Ui { .. } => {
+            unreachable!("handled in run")
+        }
     }
     Ok(())
+}
+
+/// Opens `url` in the default browser.
+fn open_browser(url: &str) -> std::io::Result<()> {
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        // `start` would read `&` in the URL as a command separator; this does not.
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command.arg(url).spawn().map(|_| ())
 }
 
 async fn ctrl_c() {

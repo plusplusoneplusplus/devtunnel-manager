@@ -1,6 +1,6 @@
 [package]
 name = "devtunnel-sidecar"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Standalone Rust client for Microsoft Dev Tunnels: sign-in, the tunnel management API and relay"
@@ -20,13 +20,22 @@ required-features = ["cli"]
 [features]
 default = ["cli"]
 # The `dtm` command line. Library users: `default-features = false`.
-cli = ["dep:clap", "tokio/signal"]
+cli = ["dep:clap", "tokio/signal", "ui"]
+# `dtm ui`: the local web page (axum server, QR codes).
+ui = ["dep:axum", "dep:qrcode", "dep:rand"]
+
+[[test]]
+name = "ui"
+required-features = ["ui"]
 
 [dependencies]
 # Sign-in, token refresh and OS keychain storage. Imported as `auth_sdk`.
 auth-sdk = { package = "auth", git = "https://github.com/plusplusoneplusplus/auth-sdk", rev = "b6140d2139fc1cd74deddc3a4101b6e801c1d066", version = "0.2.0", default-features = false }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
+qrcode = { version = "0.14", optional = true, default-features = false, features = ["svg"] }
+rand = { version = "0.9", optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "http2", "json", "query", "rustls", "system-proxy"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

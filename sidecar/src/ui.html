@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dev Tunnels</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f7f7f5,#141516);--card:light-dark(#fff,#1d1f21);--ink:light-dark(#1a1b1d,#e9eaeb);--mute:light-dark(#6a6f76,#9aa0a6);--rule:light-dark(#e3e4e6,#2e3134);--accent:light-dark(#1f5fbf,#7fb0ff);--ok:light-dark(#1f7a4a,#6ad19a);--warn:light-dark(#9a5b00,#f0b35a);--bad:light-dark(#b3261e,#ff8a80)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:820px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:0 0 12px}
+.sub{color:var(--mute);margin:0 0 22px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:18px;margin-bottom:18px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:4px}
+input,select{font:inherit;padding:7px 9px;border:1px solid var(--rule);border-radius:7px;background:var(--bg);color:var(--ink);min-width:0}
+button{font:inherit;font-size:14px;padding:7px 13px;border-radius:7px;border:1px solid var(--rule);background:var(--card);color:var(--ink);cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.danger{color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+.muted{color:var(--mute);font-size:13px}
+.err{color:var(--bad);font-size:14px;margin-top:10px;white-space:pre-wrap}
+.prompt{margin-top:14px;padding:12px;border-radius:8px;background:var(--bg);border:1px dashed var(--rule)}
+.code{font:600 22px ui-monospace,Menlo,monospace;letter-spacing:2px}
+a{color:var(--accent);overflow-wrap:anywhere}
+.tunnel{border-top:1px solid var(--rule);padding:14px 0}
+.tunnel:first-of-type{border-top:0;padding-top:4px}
+.tname{font-weight:600;font-family:ui-monospace,Menlo,monospace}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--rule);margin-right:6px}
+.dot.connected{background:var(--ok)}.dot.connecting,.dot.disconnected{background:var(--warn)}.dot.failed{background:var(--bad)}
+.ports{margin:8px 0 0;padding:0;list-style:none}
+.ports li{display:flex;gap:10px;align-items:center;padding:4px 0;font-size:14px}
+.ports .num{font-family:ui-monospace,Menlo,monospace;min-width:52px}
+dialog{border:1px solid var(--rule);border-radius:12px;background:var(--card);color:var(--ink);padding:20px;max-width:420px;width:calc(100% - 32px)}
+dialog::backdrop{background:#0007}
+.qr{background:#fff;border-radius:8px;padding:8px;display:block;margin:12px auto;width:100%;max-width:340px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Dev Tunnels</h1>
+  <p class="sub">Local control page for <code>dtm</code>. Close it or press Ctrl+C in the terminal to stop.</p>
+
+  <section class="card" id="account">
+    <h2>Account</h2>
+    <div id="who" class="row"><span class="grow" id="whoText">Loading…</span><button id="signOut" class="danger" hidden>Sign out</button></div>
+    <form id="loginForm" hidden>
+      <div class="row" style="margin-top:12px;align-items:flex-end">
+        <label>Sign in with
+          <select id="provider">
+            <option value="github">GitHub</option>
+            <option value="microsoft">Microsoft account</option>
+            <option value="azure-cli">Azure CLI (az login)</option>
+          </select>
+        </label>
+        <label class="ms grow">App (client) ID<input id="clientId" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off"></label>
+        <label class="ms">Tenant<input id="tenant" placeholder="tenant ID or consumers" autocomplete="off"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="ms" style="flex-direction:row;align-items:center"><input type="checkbox" id="device"> Use a device code</label>
+        <span class="grow"></span>
+        <button class="primary" id="signIn" type="submit">Sign in</button>
+      </div>
+    </form>
+    <div id="prompt" class="prompt" hidden></div>
+    <div id="loginErr" class="err" hidden></div>
+  </section>
+
+  <section class="card" id="tunnelsCard" hidden>
+    <div class="row"><h2 class="grow" style="margin:0">Tunnels</h2><button id="refresh">Refresh</button></div>
+    <form id="createForm" class="row" style="margin:12px 0">
+      <input id="newId" class="grow" placeholder="new-tunnel-id" autocomplete="off" pattern="[a-z0-9][a-z0-9-]{1,58}[a-z0-9](\.[a-z0-9]{2,12})?">
+      <button type="submit">Create tunnel</button>
+    </form>
+    <div id="tunnels"><p class="muted">Loading…</p></div>
+    <div id="tunnelErr" class="err" hidden></div>
+  </section>
+</main>
+
+<dialog id="qrDialog">
+  <h2 id="qrTitle">Scan on your phone</h2>
+  <img id="qrImg" class="qr" alt="QR code">
+  <p class="muted" id="qrInfo"></p>
+  <p class="muted">Anyone holding this code can open the tunnel until it expires. It holds a connect-only token; your sign-in never leaves this computer.</p>
+  <div class="row"><button id="qrNew">New code</button><button id="qrCopy">Copy</button><span class="grow"></span><button id="qrClose" class="primary">Done</button></div>
+</dialog>
+
+<script>
+"use strict";
+const key = new URLSearchParams(location.hash.slice(1)).get("key") || "";
+history.replaceState(null, "", location.pathname);
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) e.append(k); return e; };
+
+async function call(method, path, body) {
+  const res = await fetch("/api" + path, {
+    method,
+    headers: { "X-Dtm-Key": key, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e; }
+  return data;
+}
+const show = (node, text) => { node.hidden = !text; node.textContent = text || ""; };
+const when = (secs) => secs ? new Date(secs * 1000).toLocaleString() : "unknown";
+
+// Account
+let signedIn = false, polling = null;
+function providerChanged() {
+  const ms = $("provider").value === "microsoft";
+  for (const n of document.querySelectorAll(".ms")) n.hidden = !ms;
+}
+$("provider").addEventListener("change", providerChanged);
+
+function renderPrompt(login) {
+  const box = $("prompt");
+  box.replaceChildren();
+  if (login.state === "starting") { box.append("Starting sign-in…"); }
+  else if (login.state === "waiting") {
+    const p = login.prompt;
+    if (p.kind === "deviceCode") {
+      box.append("Open ", el("a", { href: p.verificationUri, target: "_blank", rel: "noreferrer", textContent: p.verificationUri }), " and enter:", el("div", { className: "code", textContent: p.userCode }));
+    } else {
+      box.append("Open this link to sign in (it can be opened in any browser on this computer): ", el("a", { href: p.url, target: "_blank", rel: "noreferrer", textContent: "sign-in page" }));
+    }
+    box.append(" ", el("button", { type: "button", textContent: "Cancel", onclick: () => call("POST", "/login/cancel").then(refreshStatus) }));
+  }
+  box.hidden = !(login.state === "starting" || login.state === "waiting");
+}
+
+async function refreshStatus() {
+  let st;
+  try { st = await call("GET", "/status"); }
+  catch (e) { show($("loginErr"), e.kind === "key" ? "This page's key is missing or old. Open the URL dtm printed." : e.message); return; }
+  const s = st.session;
+  signedIn = !!s;
+  const names = { github: "GitHub", microsoft: "Microsoft", "azure-cli": "Azure CLI" };
+  $("whoText").textContent = s ? `Signed in with ${names[s.provider] || s.provider}` + (s.tenantId ? ` (tenant ${s.tenantId})` : "") : "Not signed in.";
+  $("signOut").hidden = !s;
+  const busy = st.login.state === "starting" || st.login.state === "waiting";
+  $("loginForm").hidden = !!s || busy;
+  renderPrompt(st.login);
+  show($("loginErr"), st.login.state === "failed" ? st.login.error : "");
+  $("tunnelsCard").hidden = !s;
+  if (busy && !polling) polling = setInterval(refreshStatus, 1500);
+  if (!busy && polling) { clearInterval(polling); polling = null; }
+  if (s) refreshTunnels();
+}
+
+$("loginForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  show($("loginErr"), "");
+  try {
+    await call("POST", "/login", { provider: $("provider").value, clientId: $("clientId").value, tenant: $("tenant").value, device: $("device").checked });
+  } catch (e) { show($("loginErr"), e.message); }
+  refreshStatus();
+});
+$("signOut").addEventListener("click", async () => {
+  if (!confirm("Sign out? Tunnels hosted from this page stop.")) return;
+  await call("POST", "/logout").catch((e) => show($("loginErr"), e.message));
+  refreshStatus();
+});
+
+// Tunnels
+let tunnelTimer = null;
+async function refreshTunnels() {
+  clearTimeout(tunnelTimer);
+  let list;
+  try { list = await call("GET", "/tunnels"); show($("tunnelErr"), ""); }
+  catch (e) { show($("tunnelErr"), e.message); return; }
+  const root = $("tunnels");
+  root.replaceChildren();
+  if (!list.length) root.append(el("p", { className: "muted", textContent: "No tunnels yet. Create one above." }));
+  for (const t of list) root.append(renderTunnel(t));
+  if (list.some((t) => t.host && t.host.state !== "connected" && t.host.state !== "failed")) tunnelTimer = setTimeout(refreshTunnels, 2000);
+}
+
+function act(fn) {
+  return async (ev) => {
+    const b = ev.currentTarget; b.disabled = true;
+    try { await fn(); show($("tunnelErr"), ""); } catch (e) { show($("tunnelErr"), e.message); }
+    b.disabled = false; refreshTunnels();
+  };
+}
+
+function renderTunnel(t) {
+  const id = encodeURIComponent(t.id);
+  const h = t.host;
+  const state = h ? h.state : (t.hostConnections ? "hosted elsewhere" : "not hosted");
+  const dot = el("span", { className: "dot " + (h ? h.state : "") });
+  const status = el("span", { className: "muted" }, dot, state + (h && h.detail ? ` (${h.detail})` : ""));
+  const hostBtn = h
+    ? el("button", { textContent: "Stop hosting", onclick: act(() => call("DELETE", `/tunnels/${id}/host`)) })
+    : el("button", { textContent: "Host here", disabled: !t.ports.length, title: t.ports.length ? "Forward the tunnel's ports to this computer" : "Add a port first", onclick: act(() => call("POST", `/tunnels/${id}/host`)) });
+  const qrBtn = el("button", { className: "primary", textContent: "Show QR", disabled: !t.ports.length, onclick: () => openQr(t) });
+  const del = el("button", { className: "danger", textContent: "Delete", onclick: act(async () => { if (confirm(`Delete tunnel ${t.id}?`)) await call("DELETE", `/tunnels/${id}`); }) });
+  const ports = el("ul", { className: "ports" });
+  for (const p of t.ports) {
+    ports.append(el("li", {},
+      el("span", { className: "num", textContent: p.port }),
+      el("span", { className: "muted", textContent: p.protocol }),
+      p.url ? el("a", { className: "grow", href: p.url, target: "_blank", rel: "noreferrer", textContent: p.url }) : el("span", { className: "grow muted", textContent: "no URL yet" }),
+      el("button", { textContent: "Remove", onclick: act(() => call("DELETE", `/tunnels/${id}/ports/${p.port}`)) })));
+  }
+  const portInput = el("input", { type: "number", min: 1, max: 65535, placeholder: "port", style: "width:100px" });
+  const addPort = el("form", { className: "row", style: "margin-top:6px" }, portInput, el("button", { type: "submit", textContent: "Add port" }));
+  addPort.addEventListener("submit", (ev) => { ev.preventDefault(); act(() => call("POST", `/tunnels/${id}/ports`, { port: Number(portInput.value) }))({ currentTarget: addPort.querySelector("button") }); });
+  return el("div", { className: "tunnel" },
+    el("div", { className: "row" }, el("span", { className: "tname grow", textContent: t.id }), status, hostBtn, qrBtn, del),
+    ports, addPort);
+}
+
+// QR
+let qrTunnel = null, qrText = "";
+async function loadQr() {
+  $("qrInfo").textContent = "Making a code…";
+  $("qrImg").removeAttribute("src");
+  try {
+    const q = await call("POST", `/tunnels/${encodeURIComponent(qrTunnel.id)}/qr`, {});
+    qrText = q.text;
+    $("qrImg").src = "data:image/svg+xml;base64," + btoa(q.svg);
+    $("qrInfo").textContent = `${q.url} · expires ${when(q.expiresAt)}`;
+  } catch (e) { $("qrInfo").textContent = e.message; }
+}
+function openQr(t) { qrTunnel = t; $("qrTitle").textContent = `Scan ${t.id} on your phone`; $("qrDialog").showModal(); loadQr(); }
+$("qrNew").addEventListener("click", loadQr);
+$("qrCopy").addEventListener("click", () => navigator.clipboard.writeText(qrText));
+$("qrClose").addEventListener("click", () => { $("qrDialog").close(); qrText = ""; $("qrImg").removeAttribute("src"); });
+
+$("refresh").addEventListener("click", refreshTunnels);
+$("createForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  act(() => call("POST", "/tunnels", { id: $("newId").value.trim() }).then(() => { $("newId").value = ""; }))({ currentTarget: ev.submitter || $("createForm").querySelector("button") });
+});
+
+providerChanged();
+refreshStatus();
+</script>
+</body>
+</html>

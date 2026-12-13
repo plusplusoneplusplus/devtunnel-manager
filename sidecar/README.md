@@ -45,6 +45,7 @@ Tokens are kept in the OS credential store (Windows Credential Manager, macOS Ke
 | --- | --- |
 | `dtm login [--provider github\|microsoft\|azure-cli] [--client-id ID] [--tenant ID\|consumers] [--device] [--open-with PROGRAM]` | Sign in (see [Sign in](#sign-in)) |
 | `dtm logout`, `dtm status` | Forget or show the signed-in account |
+| `dtm ui [--port N] [--no-open]` | Local web page: sign in, manage and host tunnels, show a tunnel as a QR code (see [UI](#ui)) |
 | `dtm list` | Your tunnels across all clusters |
 | `dtm show <tunnel>` | One tunnel with its ports and public URLs |
 | `dtm create <tunnel>` | Create a private tunnel (fails if it exists) |
@@ -60,6 +61,20 @@ Tokens are kept in the OS credential store (Windows Credential Manager, macOS Ke
 `<tunnel>` is `id` or `id.cluster` (for example `my-box.usw2`). Without a cluster, `dtm` looks the tunnel up. Add `--json` to any command for machine-readable output. Errors are then printed on stderr as `{"error", "kind"}`. `--service-uri` or `DTM_SERVICE_URI` points at another service.
 
 A `connect` token lets scripts reach a private tunnel's web URL without a browser sign-in. Send it as `X-Tunnel-Authorization: tunnel <token>`. Tokens last about 24 hours.
+
+## UI
+
+`dtm ui` serves a small page on `127.0.0.1` and opens it in your browser; Ctrl+C stops it (and any tunnel it hosts). The page signs in with any provider, lists your tunnels with their ports and public URLs, creates and deletes tunnels and ports, hosts a tunnel from this machine (Host here / Stop hosting), and shows a tunnel as a QR code.
+
+Only the page's own tab can use it: `/api/*` calls need the one-time key from the URL fragment (`#key=…`, never sent to the server in the page request or in referrers), and requests must name the loopback host, which blocks other local apps, other websites and DNS rebinding. The page has a strict Content Security Policy.
+
+**QR code.** Show QR mints a `connect`-scope tunnel token on this computer and encodes, as JSON:
+
+```json
+{"kind":"devtunnel-connect","v":1,"tunnel":"id.cluster","url":"https://<code>-<port>.<cluster>.devtunnels.ms/","token":"<connect token>","expiresAt":1797220000}
+```
+
+A scanning app sends `X-Tunnel-Authorization: tunnel <token>` to `url` and never signs in to Dev Tunnels itself. The token lasts about a day (`expiresAt`, seconds since the epoch); New code mints a fresh one. Anyone holding the code can reach the tunnel until then. The `ui` feature (in the default `cli` feature) holds the server and QR dependencies; the library exposes it as `devtunnel_sidecar::ui`.
 
 ## Testing
 
@@ -86,6 +101,7 @@ Use the built-in GitHub login (see [Sign in](#sign-in)), and ideally a second ma
 ## Layout
 
 - `src/auth.rs`: Dev Tunnels sign-in on top of auth-sdk: app IDs, scopes, header formats, `Accounts` (sign in/out) and `Authenticator` (a fresh header per request).
+- `src/ui.rs`, `src/ui.html`: `dtm ui`, the local page and its JSON API.
 - `src/store.rs`: the session file (atomic write, owner-only on Unix) and auth-sdk's lock directory.
 - `src/api.rs`: the management REST client: cluster routing, `api-version`, tunnels, ports, endpoints, tokens, and error mapping.
 - `src/contracts.rs`: the service's JSON contracts. Unknown fields are kept.
