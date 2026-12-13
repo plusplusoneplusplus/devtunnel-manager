@@ -24,6 +24,8 @@ pub mod jwt;
 pub mod relay;
 pub mod store;
 pub mod tunnel_ref;
+#[cfg(feature = "ui")]
+pub mod ui;
 
 pub use error::{Error, Result};
 

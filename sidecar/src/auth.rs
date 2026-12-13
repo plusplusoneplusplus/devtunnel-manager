@@ -125,7 +125,11 @@ fn is_guid(v: &str) -> bool {
 
 /// What the user must do to finish signing in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum SignInPrompt {
     /// Open `verification_uri` and enter `user_code`.
     DeviceCode {
