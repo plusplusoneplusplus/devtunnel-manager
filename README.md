@@ -21,7 +21,7 @@ Windows is the supported and tested host platform. The code also runs on macOS a
 npm install @plusplusoneplusplus/devtunnel-manager
 ```
 
-The package ships prebuilt CommonJS with type declarations in `dist/`. Releases are published from this repository's CI with npm provenance. Until the first release is on npm, install from Git instead (`npm install github:plusplusoneplusplus/devtunnel-manager`) and build with `npm run build`.
+The package ships prebuilt CommonJS with type declarations in `dist/`. Releases are published from this repository's CI with npm provenance.
 
 ## Quick start
 
@@ -99,15 +99,9 @@ Versions follow semver; while the package is 0.x, a minor bump may break the API
 
 1. Merge a PR that bumps `version` in `package.json` (and `package-lock.json`).
 2. Tag the merge commit on `main` with `v<version>` (for example `v0.3.0`, or `v0.3.0-beta.1` for the `next` dist-tag) and push the tag.
-3. `.github/workflows/publish.yml` checks the tag matches `package.json` and is on `main`, re-runs CI on that commit, and after approval in the `npm` environment publishes the exact Ubuntu archive with npm trusted publishing (OIDC). There is no npm token; provenance is generated automatically. Run the workflow by hand with an existing tag and `publish` left off to validate without publishing, or with `publish` on to retry. Versions already on npm are skipped only when their bytes match.
+3. `publish.yml` checks the tag, re-runs CI, waits for approval in the `npm` environment, and publishes with npm trusted publishing (no token). Run it by hand on an existing tag to validate, or with `publish` on to retry.
 
 The Rust `dtm` CLI is released separately with `sidecar-v*` tags (see below).
-
-### One-time setup
-
-- **First version.** npm can only trust a publisher for a package that exists, so `0.2.0` is published by hand: on a clean checkout of the release commit run `npm ci && npm run pack:release`, sign in with `npm login` (2FA), then `npm publish ./plusplusoneplusplus-devtunnel-manager-0.2.0.tgz --ignore-scripts --access public --tag latest`.
-- **Trusted publisher.** On npmjs.com, in the package's settings, add a GitHub Actions trusted publisher: owner `plusplusoneplusplus`, repository `devtunnel-manager`, workflow `publish.yml`, environment `npm`. A new trust configuration must be used for a publish within two days.
-- **Environment.** In this repository's settings, create the `npm` environment, ideally with a required reviewer and a `v*` tag rule.
 
 ## Rust sidecar
 
