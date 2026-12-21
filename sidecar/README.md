@@ -12,7 +12,7 @@ Sign-in, token storage and the management API are this crate's own code. Hosting
 
 ```toml
 [dependencies]
-devtunnel-sidecar = { git = "https://github.com/plusplusoneplusplus/devtunnel-manager", tag = "sidecar-v0.1.1", default-features = false }
+devtunnel-sidecar = { git = "https://github.com/plusplusoneplusplus/devtunnel-manager", tag = "sidecar-v0.3.0", default-features = false }
 ```
 
 The library is `devtunnel_sidecar`: `auth::Accounts` for sign-in and `auth::Authenticator` for tokens, `store::SessionStore`, `api::ManagementClient` for tunnels, ports and tokens, and `relay::host` / `relay::connect`. It is not on crates.io, because crates.io refuses crates with git dependencies and Microsoft's `tunnels` crate is only on GitHub.
@@ -78,34 +78,8 @@ A scanning app sends `X-Tunnel-Authorization: tunnel <token>` to `url` and never
 
 ## Testing
 
-`cargo test` needs no network or account. Besides the unit tests:
+`cargo test` needs no network or account: sign-in runs against a fake identity provider, the REST client against a mock server, and `host` and `connect` against a mock relay. The mock can't cover the host's data path, because the real relay opens a custom SSH channel type.
 
-- `tests/auth_flow.rs` runs sign-in through auth-sdk with a fake identity provider and an in-memory secret store, including the 0.1 credential migration. `tests/management_api.rs` runs the REST client against a mock HTTP server.
-- `tests/relay_mock.rs` runs `host` and `connect` end to end against a mock service and a mock relay (a local WebSocket server speaking SSH, like the real relay). It checks that the right tunnel token reaches the endpoint update and the relay, the relay subprotocols and host id header, reconnect with a freshly issued token after the relay drops, endpoint removal on exit, the client's host-key check, and bytes making the round trip from a local port through a `direct-tcpip` channel. It cannot cover the host's data path, because the real relay opens a custom SSH channel type that the mock's SSH server can't, so that part is in the manual test below.
+Check that path by hand after changing the relay or its pinned commit: `dtm login`, `dtm create`, `dtm port add`, `dtm host` a local web server, open the public URL, `dtm connect` from a second machine, then drop the network for 30 seconds and confirm that `host` reconnects. Delete the test tunnel afterwards.
 
 A loopback `--service-uri` (such as `http://localhost:8080`) also turns off the proxy for the relay, so `dtm` can run against a local mock.
-
-### Manual test against the real service
-
-Use the built-in GitHub login (see [Sign in](#sign-in)), and ideally a second machine for step 6.
-
-1. `cargo build --release`, then put `target/release` on `PATH`.
-2. `dtm login` and approve the code at github.com/login/device. `dtm status` shows the account and provider.
-3. `dtm create dtm-test-<something>`, then `dtm port add dtm-test-<something> -p 8000 --protocol http`. `dtm list` and `dtm show` should both show it.
-4. Start something on port 8000, for example `python3 -m http.server 8000`. Then run `dtm --json host dtm-test-<something> -p 8000` and leave it running. Expect `connecting` and then `connected` with the public URL.
-5. Open the public URL in a browser signed in to the same GitHub account; you should see the directory listing. Without a browser: `curl -H "X-Tunnel-Authorization: tunnel $(dtm token dtm-test-<something>)" -H "X-Tunnel-Skip-AntiPhishing-Page: true" <url>`.
-6. On another machine (port 8000 is taken on this one), sign in the same way, then run `dtm connect dtm-test-<something> -p 8000` and `curl http://127.0.0.1:8000/`.
-7. Reconnect: turn Wi-Fi off for about 30 seconds while `host` runs, then turn it back on. Expect `disconnected` with a retry delay, then `connected` again with no restart.
-8. Ctrl+C the host. It prints `stopped` and removes its endpoint, so a `dtm connect` now reports that no host is connected. Then `dtm delete dtm-test-<something>` and `dtm logout`.
-
-## Layout
-
-- `src/auth.rs`: Dev Tunnels sign-in on top of auth-sdk: app IDs, scopes, header formats, `Accounts` (sign in/out) and `Authenticator` (a fresh header per request).
-- `src/ui.rs`, `src/ui.html`: `dtm ui`, the local page and its JSON API.
-- `src/store.rs`: the session file (atomic write, owner-only on Unix) and auth-sdk's lock directory.
-- `src/api.rs`: the management REST client: cluster routing, `api-version`, tunnels, ports, endpoints, tokens, and error mapping.
-- `src/contracts.rs`: the service's JSON contracts. Unknown fields are kept.
-- `src/jwt.rs`: unverified reading of token claims (`exp`, scopes) for refresh and logs.
-- `src/tunnel_ref.rs`: `id[.cluster]` parsing.
-- `src/relay.rs`: `host` and `connect` over the SDK relay, plus the reconnect supervisor (unit-tested with a paused clock).
-- `tests/`: tests against a local mock service and mock relay. No network or account needed.
