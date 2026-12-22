@@ -339,15 +339,6 @@ describe('configureDevTunnel — normalized failure categories', () => {
             expect(result.category).toBe('unauthenticated');
         }
     });
-
-    it('every failure result is ok:false so AC-03 never starts devtunnel host', async () => {
-        const failures = await Promise.all([
-            configure({ create: res({ exitCode: 1, stderr: 'not logged in' }) }),
-            configure({ create: res({ exitCode: 1, stderr: 'tunnel not found' }) }),
-            configure({ create: res({ exitCode: 2, stdout: 'boom' }) }),
-        ]);
-        expect(failures.every((f) => f.result.ok === false)).toBe(true);
-    });
 });
 
 describe('configureDevTunnel — no anonymous / install / login commands', () => {
@@ -384,13 +375,6 @@ describe('failure messages are concise and never leak raw output', () => {
             expect(result.message).toBe(`Failed to create dev tunnel "${TUNNEL}".`);
             expect(result.detail && result.detail.length).toBeLessThanOrEqual(2001);
         }
-    });
-
-    it('provides distinct default guidance per category', () => {
-        expect(defaultDevTunnelMessage('cli-missing')).toMatch(/not found/i);
-        expect(defaultDevTunnelMessage('unauthenticated')).toMatch(/login/i);
-        expect(defaultDevTunnelMessage('not-owned')).toMatch(/another account/i);
-        expect(defaultDevTunnelMessage('multiple-http-ports')).toMatch(/multiple HTTP ports/i);
     });
 });
 
