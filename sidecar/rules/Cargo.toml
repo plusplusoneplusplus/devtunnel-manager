@@ -1,0 +1,21 @@
+[package]
+name = "devtunnel-rules"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Decision logic of the Dev Tunnels sidecar, proved correct with Verus"
+
+# The verus! blocks need Verus's macro and builtin crates to build. A normal
+# cargo build erases every spec and proof, so the compiled code is plain Rust.
+# scripts/verus.sh picks the Verus release from vstd's date: bump all three together.
+[dependencies]
+vstd = "=0.0.0-2026-12-13-1030"
+verus_builtin = "=0.0.0-2026-12-13-1030"
+verus_builtin_macros = "=0.0.0-2026-12-13-1030"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)', 'cfg(verus_keep_ghost_body)', 'cfg(verus_only)'] }
+
+[package.metadata.verus]
+verify = true

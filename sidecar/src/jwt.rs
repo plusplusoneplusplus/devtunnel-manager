@@ -76,8 +76,7 @@ impl TokenClaims {
     /// Whether the token expires within `margin_secs` of `now_secs`.
     /// A token with no `exp` claim never counts as expiring.
     pub fn expires_within(&self, now_secs: u64, margin_secs: u64) -> bool {
-        self.expires_at
-            .is_some_and(|exp| exp <= now_secs.saturating_add(margin_secs))
+        devtunnel_rules::retry::expires_within(self.expires_at, now_secs, margin_secs)
     }
 }
 

@@ -1,3 +1,6 @@
+[workspace]
+members = ["rules"]
+
 [package]
 name = "devtunnel-sidecar"
 version = "0.3.0"
@@ -31,6 +34,7 @@ required-features = ["ui"]
 [dependencies]
 # Sign-in, token refresh and OS keychain storage. Imported as `auth_sdk`.
 auth-sdk = { package = "auth", git = "https://github.com/plusplusoneplusplus/auth-sdk", rev = "b6140d2139fc1cd74deddc3a4101b6e801c1d066", version = "0.2.0", default-features = false }
+devtunnel-rules = { path = "rules" }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
