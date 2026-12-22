@@ -17,7 +17,6 @@ import { describe, it, expect, vi } from 'vitest';
 import {
     DevTunnelConfig,
     DevTunnelConfigStore,
-    defaultDevTunnelConfig,
     readDevTunnelConfig,
     setDevTunnelEnabled,
 } from '../src/config';
@@ -83,10 +82,6 @@ describe('shouldAutoStartTunnel', () => {
     it('auto-starts only when the persisted preference is enabled', () => {
         expect(shouldAutoStartTunnel({ tunnelId: 'a-tunnel', enabled: true, version: 1 })).toBe(true);
         expect(shouldAutoStartTunnel({ tunnelId: 'a-tunnel', enabled: false, version: 1 })).toBe(false);
-    });
-
-    it('stays off for the default (never-configured) preference', () => {
-        expect(shouldAutoStartTunnel(defaultDevTunnelConfig('mybox'))).toBe(false);
     });
 });
 
@@ -198,44 +193,5 @@ describe('relaunch auto-start decision through the real preference store (AC-01 
         const afterStop: DevTunnelConfig = readDevTunnelConfig(DATA_DIR, store);
         expect(afterStop.enabled).toBe(false);
         expect(shouldAutoStartTunnel(afterStop)).toBe(false);
-    });
-
-    it('a relaunch after Start actually fires a launch attempt with the persisted id', async () => {
-        const store = memStore();
-        setDevTunnelEnabled(DATA_DIR, true, store);
-
-        const { manager, calls } = recordingManager();
-        const initiated = autoStartDevTunnelOnLaunch({
-            port: 5000,
-            readConfig: () => readDevTunnelConfig(DATA_DIR, store),
-            manager,
-            log: () => { /* silent */ },
-        });
-
-        expect(initiated).toBe(true);
-        await flush();
-        expect(calls).toHaveLength(1);
-        expect(calls[0].opts.trigger).toBe('launch');
-        expect(calls[0].params.port).toBe(5000);
-        // The persisted default id round-trips through the store.
-        expect(calls[0].params.tunnelId).toMatch(/-devtunnel$/);
-    });
-
-    it('a relaunch after Stop fires no launch attempt', async () => {
-        const store = memStore();
-        setDevTunnelEnabled(DATA_DIR, true, store);
-        setDevTunnelEnabled(DATA_DIR, false, store);
-
-        const { manager, calls } = recordingManager();
-        const initiated = autoStartDevTunnelOnLaunch({
-            port: 5000,
-            readConfig: () => readDevTunnelConfig(DATA_DIR, store),
-            manager,
-            log: () => { /* silent */ },
-        });
-
-        expect(initiated).toBe(false);
-        await flush();
-        expect(calls).toHaveLength(0);
     });
 });

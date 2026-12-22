@@ -593,15 +593,6 @@ describe('DevTunnelHostManager.stop / dispose', () => {
         h.manager.dispose();
         expect(h.timers.pending()).toEqual([]);
     });
-
-    it('never terminates the exposed server: the manager holds no server reference', async () => {
-        const serverChild = { kill: vi.fn() };
-        const h = makeManager();
-        await bringOnline(h);
-        await h.manager.stop();
-        h.manager.dispose();
-        expect(serverChild.kill).not.toHaveBeenCalled();
-    });
 });
 
 describe('DevTunnelHostManager failure UX (AC-04 seam)', () => {

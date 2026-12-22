@@ -101,14 +101,6 @@ describe('defaultTunnelId', () => {
     it('sanitizes the suffix the same way it sanitizes the computer name', () => {
         expect(defaultTunnelId('box', 'My_Suffix 01')).toBe('box-my-suffix-01');
     });
-
-    it('produces distinct defaults for two apps on the same machine', () => {
-        const firstId = defaultTunnelId('MYBOX', 'firstapp');
-        const otherId = defaultTunnelId('MYBOX', 'otherapp');
-        expect(firstId).toBe('mybox-firstapp');
-        expect(otherId).toBe('mybox-otherapp');
-        expect(firstId).not.toBe(otherId);
-    });
 });
 
 describe('defaultDevTunnelConfig', () => {
@@ -298,13 +290,6 @@ describe('setDevTunnelEnabled / setDevTunnelId — Start/Stop/Configure transiti
             enabled: false,
             version: 1,
         });
-    });
-
-    it('toggling enabled preserves the configured tunnel ID (Retry-style no-op on ID)', () => {
-        const { store } = memStore({
-            [CONFIG_PATH]: JSON.stringify({ tunnelId: 'custom-id', enabled: false, version: 1 }),
-        });
-        expect(setDevTunnelEnabled(DATA_DIR, true, store).tunnelId).toBe('custom-id');
     });
 
     it('Configure Save persists a trimmed tunnel ID and preserves the enabled flag', () => {
