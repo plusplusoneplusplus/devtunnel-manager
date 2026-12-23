@@ -9,6 +9,7 @@ use std::future::Future;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use devtunnel_rules::retry;
 use serde::Serialize;
 use tunnels::connections::{RelayTunnelClient, RelayTunnelHost};
 use tunnels::management::{
@@ -68,9 +69,10 @@ impl Backoff {
 
     /// The delay before the next attempt, growing with each consecutive failure.
     pub fn next_delay(&mut self) -> Duration {
-        let factor = 1u32.checked_shl(self.failures.min(16)).unwrap_or(u32::MAX);
+        let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        let wait = retry::delay(nanos(self.base), nanos(self.max), self.failures);
         self.failures = self.failures.saturating_add(1);
-        self.base.saturating_mul(factor).min(self.max)
+        Duration::from_nanos(wait)
     }
 
     pub fn reset(&mut self) {
@@ -129,7 +131,7 @@ where
     tokio::pin!(shutdown);
     loop {
         on_event(RelayEvent::Connecting {
-            attempt: backoff.failures() + 1,
+            attempt: backoff.failures().saturating_add(1),
         });
         let reason = tokio::select! {
             _ = &mut shutdown => {

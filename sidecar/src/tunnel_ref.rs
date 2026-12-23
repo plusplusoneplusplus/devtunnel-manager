@@ -3,6 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use devtunnel_rules::tunnel_ref::{Parsed, parse};
+
 use crate::Error;
 
 /// A tunnel ID with an optional cluster ID.
@@ -21,45 +23,23 @@ impl TunnelRef {
     }
 }
 
-/// Tunnel IDs: lowercase letters, digits and `-`, 3 to 60 characters
-/// (a conservative reading of the service's `TunnelConstraints`).
-fn valid_tunnel_id(id: &str) -> bool {
-    (3..=60).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !id.starts_with('-')
-        && !id.ends_with('-')
-}
-
-/// Cluster IDs: 2 to 12 lowercase letters and digits, such as `usw2` or `euw`.
-fn valid_cluster_id(id: &str) -> bool {
-    (2..=12).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-}
-
 impl FromStr for TunnelRef {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
-        let (id, cluster) = match s.split_once('.') {
-            Some((id, cluster)) => (id, Some(cluster)),
-            None => (s, None),
-        };
-        if !valid_tunnel_id(id) {
-            return Err(Error::Invalid(format!(
-                "invalid tunnel ID '{id}': use 3-60 lowercase letters, digits or '-'"
-            )));
+        match parse(s.as_bytes()) {
+            Parsed::Id => Ok(Self::new(s, None)),
+            Parsed::IdAndCluster(dot) => Ok(Self::new(&s[..dot], Some(s[dot + 1..].into()))),
+            Parsed::BadId(end) => Err(Error::Invalid(format!(
+                "invalid tunnel ID '{}': use 3-60 lowercase letters, digits or '-'",
+                &s[..end]
+            ))),
+            Parsed::BadCluster(dot) => Err(Error::Invalid(format!(
+                "invalid cluster ID '{}'",
+                &s[dot + 1..]
+            ))),
         }
-        if let Some(cluster) = cluster
-            && !valid_cluster_id(cluster)
-        {
-            return Err(Error::Invalid(format!("invalid cluster ID '{cluster}'")));
-        }
-        Ok(Self::new(id, cluster.map(String::from)))
     }
 }
 

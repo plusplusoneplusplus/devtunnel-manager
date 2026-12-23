@@ -70,7 +70,18 @@ jobs:
         with:
           workspaces: sidecar
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
       - name: Library builds without the CLI
         run: cargo check --lib --no-default-features --locked
+
+  proofs:
+    if: inputs.ref == ''
+    # Proves devtunnel-rules (sidecar/rules/README.md) with Verus. About a minute.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/verus.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
